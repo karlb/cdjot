@@ -109,9 +109,8 @@ case puts an unequal backtick run inside a verbatim span.
 </table>
 ```
 
-The same slip in doparagraph's `word{attrs}` rewrite, which reached
-inside the span and turned an attribute list that is verbatim text into
-span syntax. Upstream candidate.
+The same slip once let inline attributes reach inside the span and turn
+an attribute list that is verbatim text into a span. Upstream candidate.
 
 ```
 x `a``b{.z}c` y
@@ -688,4 +687,48 @@ followed by more text.
 [a\ ](u)
 .
 <p><a href="u">a&nbsp;</a></p>
+```
+
+Inline attributes attach to the inline before them, for text its last
+word; no other syntax may reinterpret them. Upstream candidates:
+upstream has no case of attributes after a word that follows another
+construct.
+
+```
+a{.x}b{.y}
+.
+<p><span class="x">a</span><span class="y">b</span></p>
+```
+
+```
+x `a b`c{.z}
+.
+<p>x <code>a b</code><span class="z">c</span></p>
+```
+
+```
+"a v{k="v"}
+.
+<p>“a <span k="v">v</span></p>
+```
+
+```
+a"}{.c}
+.
+<p>a”</p>
+```
+
+```
+x ]({.c}2)
+.
+<p>x <span class="c">](</span>2)</p>
+```
+
+Attribute blocks written back to back merge, after an element as after
+a word. Upstream candidate.
+
+```
+_a_{.c}{.d}
+.
+<p><em class="c d">a</em></p>
 ```

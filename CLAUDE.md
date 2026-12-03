@@ -24,12 +24,13 @@ printf '# hi\n' | ./cdjot     # manual test
 
 - **`process(begin, end, newblock)`** — central dispatcher. Tries each parser in order. `newblock=1` enables block parsers; `newblock=0` restricts to inline. Negative return = block consumed (sets newblock for next iteration), positive = inline consumed.
 - **Block parsers** (fire when newblock=1): `doattr`, `dorefdef`, `doheading`, `doblockquote`, `docodefence`, `dodiv`, `dothematicbreak`, `dotable`, `dodeflist`, `dolist`, `doparagraph`
-- **Inline parsers** (fire when newblock=0): `dolinebreak`, `docode`, `dosurround`, `doquote`, `dolink`, `doautolink`, `doreplace`
+- **Inline parsers** (fire when newblock=0): `dolinebreak`, `docode`, `dosurround`, `doquote`, `dolink`, `doautolink`, `doinlineattr`, `doreplace`
 - **Pre-scans** (run before `process`): `prescan` collects `[label]: url` definitions, `[^label]:` footnote definitions, and heading auto-refs
 
 Key design decisions:
 - Direct stdout output (no intermediate buffers except for list items, blockquotes, divs, and footnotes which need recursive processing)
-- `{#id .class key=val}` attributes stored as pending globals, consumed by the next block parser; inline attrs pre-processed in `doparagraph` by transforming `word{attrs}` → `[word]{attrs}` (skips `]{attrs}` and `](url){attrs}` which are handled by `dolink` directly)
+- `{#id .class key=val}` attributes stored as pending globals, consumed by the next block parser
+- Inline attributes are parsed in the inline pass, as djot.js does: an element's parser takes the `{attrs}` right after it (`scan_inline_attrs`), and `doinlineattr` takes the rest, wrapping the last word of the preceding run of text — already in the output buffer — in a `<span>`. `sc.txt_at` marks where that run began; an element or a substituted glyph ends it. `attrs_end` is djot.js's attribute state machine, so closer scans (`dosurround`, `doquote`) skip attribute blocks without rescanning
 - Attribute lists are a flat run of NUL-separated name/value pairs in declaration order (`attr_put`/`attr_find`/`attr_merge`/`attr_emit`). djot.js emits attributes in the order written, interleaving classes with `key=val`, so order lives in the structure rather than in a fixed emit sequence. Values are stored unescaped and escaped on output
 - List items collected into a buffer, then `process()` recurses on the buffer
 - Tight/loose list detection: `dolist` pre-scans the entire list for blank lines before emitting any items, so all items get consistent `<p>` wrapping when loose

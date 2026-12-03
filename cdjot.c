@@ -38,6 +38,7 @@ static int docodefence(const char *b, const char *e, int n);
 static int dothematicbreak(const char *b, const char *e, int n);
 static int dolist(const char *b, const char *e, int n);
 static int doparagraph(const char *b, const char *e, int n);
+static int doinlineattr(const char *b, const char *e);
 static int dolinebreak(const char *b, const char *e, int n);
 static int dosurround(const char *b, const char *e, int n);
 static int docode(const char *b, const char *e, int n);
@@ -89,6 +90,8 @@ static int tight;
  *           [q_nc_b, q_nc_e) no delimiter of that kind can close, so an
  *           opener there is unmatched without scanning. Keeps
  *           `'a 'a 'a ...` from walking to e per opener.
+ * s_nc_*    the same for dosurround's single-delimiter scan, indexed by
+ *           the delimiter's position in DELIMS.
  * bm_*      bracket-match table: bm_match[i] is the offset of the `]`
  *           matching the `[` at bm_base+i under depth-0 escape-aware
  *           matching, or -1. Replaces dolink's per-`[` depth walk, which
@@ -97,8 +100,10 @@ static struct scan {
 	const char *base;
 	const char *nc_e, *nc_b, *nc_eol;
 	const char *q_nc_e[2], *q_nc_b[2];
+	const char *s_nc_e[7], *s_nc_b[7];
 	const char *bm_base, *bm_end;
 	long *bm_match, bm_cap;
+	int txt_at;	/* obuf offset where the current text run began */
 } sc;
 static long *bm_stack;
 static long bm_stack_cap;
@@ -111,6 +116,9 @@ static int olen, ocap;
 
 static char *pending_attrs;
 static int cap_pattr;
+
+/* where the inline content of the paragraph being processed begins */
+static const char *para_start;
 
 struct id_entry { char *key; int count; };
 static struct id_entry *id_ht; /* heading ID hash table */
@@ -680,31 +688,85 @@ attr_emit(const char *a)
 	attr_emit_except(a, NULL);
 }
 
-/* Scan for trailing inline attrs {…} starting at p.
- * Returns pointer past '}' if found, or p if not. */
+/* p at '{': the end of the attribute block opening there, just past
+ * its '}', or NULL if none does. This is djot.js's attributes.ts state
+ * machine, which fails at the first character that cannot continue the
+ * block -- so trying every '{' costs no rescan to some distant '}'. A
+ * comment runs to '%' or ends the block at '}'; a quoted value runs to
+ * '"', newlines and all. */
+static const char *
+attrs_end(const char *p, const char *e)
+{
+	enum { SCAN, ID, CLASS, KEY, VALUE, BARE, QUOTED, COMMENT } st = SCAN;
+
+	for (p++; p < e; p++) {
+		int c = (unsigned char)*p;
+		int space = c == ' ' || c == '\t' || c == '\n' || c == '\r';
+
+		switch (st) {
+		case SCAN:
+			if (c == '}') return p + 1;
+			if (space) break;
+			if (c == '#') st = ID;
+			else if (c == '.') st = CLASS;
+			else if (c == '%') st = COMMENT;
+			else if (IS_NAME_CHAR(c)) st = KEY;
+			else return NULL;
+			break;
+		case ID:
+		case CLASS:
+		case BARE:
+			if (c == '}') return p + 1;
+			if (space) st = SCAN;
+			else if (!IS_NAME_CHAR(c)) return NULL;
+			break;
+		case KEY:
+			if (c == '=') st = VALUE;
+			else if (!IS_NAME_CHAR(c)) return NULL;
+			break;
+		case VALUE:
+			if (c == '"') st = QUOTED;
+			else if (IS_NAME_CHAR(c)) st = BARE;
+			else return NULL;
+			break;
+		case QUOTED:
+			if (c == '\\' && p + 1 < e) p++;
+			else if (c == '"') st = SCAN;
+			break;
+		case COMMENT:
+			if (c == '}') return p + 1;
+			if (c == '%') st = SCAN;
+			break;
+		}
+	}
+	return NULL;
+}
+
+/* Scan for trailing inline attrs {…} starting at p. Returns pointer
+ * past the last '}' if found, or p if not; *sa is then the attribute
+ * list, which is empty for {} or a lone comment. Blocks written back to
+ * back merge, as in _a_{.c}{.d}. */
 static const char *
 scan_inline_attrs(const char *p, const char *e, char **sa)
 {
-	const char *ab, *ae;
+	const char *ae;
+	char *more;
+	int cap = 0;
+
 	*sa = NULL;
-	if (p >= e || *p != '{') return p;
-	ab = p + 1;
-	ae = ab;
-	while (ae < e && *ae != '}') {
-		if (*ae == '\\' && ae + 1 < e) { ae += 2; continue; }
-		if (*ae == '"') {
-			ae++;
-			while (ae < e && *ae != '"') {
-				if (*ae == '\\' && ae + 1 < e) ae += 2;
-				else ae++;
-			}
-			if (ae < e) ae++;
-		} else ae++;
+	while (p < e && *p == '{' && (ae = attrs_end(p, e))) {
+		parse_attrs(p + 1, ae - 1, &more);
+		if (!more) break;	/* invalid syntax: leave it literal */
+		if (!*sa) {
+			*sa = more;
+			cap = attrs_size(more);
+		} else {
+			attr_merge(sa, &cap, more);
+			free(more);
+		}
+		p = ae;
 	}
-	if (ae >= e || *ae != '}') return p;
-	parse_attrs(ab, ae, sa);
-	if (!*sa) return p; /* invalid syntax: leave {...} as literal */
-	return ae + 1;
+	return p;
 }
 
 static void
@@ -2005,7 +2067,9 @@ dolist(const char *b, const char *e, int n)
 					while (bp < pe && (*bp == ' ' || *bp == '\t'))
 						bp++;
 					if (bp < pe) {
+						para_start = bp;
 						process(bp, pe, 0);
+						para_start = NULL;
 						oputc('\n');
 					}
 					/* post-blank: block */
@@ -2068,200 +2132,25 @@ doparagraph(const char *b, const char *e, int n)
 	while (b < end && (*b == ' ' || *b == '\t')) b++;
 	p = trim_end(b, end);
 
-	/* Pre-process: transform word{attrs} into [word]{attrs} so that
-	 * dolink's span syntax [text]{attrs} handles inline attributes.
-	 * Scans for {…} blocks preceded by a word, inserts [ before the word
-	 * and ] before the {. Skips code spans, escapes, and known {X openers
-	 * (emphasis/quotes). The transformed buffer is only used if changes
-	 * were made; otherwise the original range is processed directly. */
-	{
-		struct buf nb;
-		const char *s = b;
-		int transformed = 0;
-		/* Once a `{` scan has confirmed there is no `}` from some position
-		 * onward, every later `{` would also fail. Skip the O(N) inner
-		 * scan in that case; without this, inputs like `{{{{{{...` are
-		 * O(N^2). See fuzz/afl-out hangs. */
-		const char *no_close_after = p;
-
-		memset(&nb, 0, sizeof nb);
-		/* Only a `{` can be rewritten; the escape and verbatim cases
-		 * below exist to find the ones that count. Most paragraphs have
-		 * none, and copying them a byte at a time was the single largest
-		 * cost on prose. */
-		if (!memchr(b, '{', p - b))
-			s = p;
-		while (s < p) {
-			if (*s == '\\' && s + 1 < p) {
-				buf_addc(&nb, *s++);
-				buf_addc(&nb, *s++);
-				continue;
+	if (!tight) {
+		oputs("<p");
+		if (has_pending()) {
+			const char *pid = attr_find(pending_attrs, "id");
+			if (pid && pid[0]) {
+				char idbuf[256];
+				snprintf(idbuf, sizeof(idbuf), "%s", pid);
+				dedup_id(idbuf, sizeof(idbuf));
+				attr_put(&pending_attrs, &cap_pattr,
+				    "id", idbuf, ATTR_SET);
 			}
-			if (*s == '`') {
-				/* code spans copy over verbatim */
-				const char *q = skip_code_span(s, p);
-				if (!q) q = p;
-				buf_add(&nb, s, q - s);
-				s = q;
-				continue;
-			}
-			if (*s == '{' && !(s > b && s[-1] == '\\') && !(s > b && s[-1] == ']')) {
-				if (s >= no_close_after) goto copy_char;
-				/* skip {attrs} after inline closers — parsers handle them */
-				if (s > b && (s[-1] == '`' || s[-1] == '>'
-				    || s[-1] == '*' || s[-1] == '_'
-				    || s[-1] == '~' || s[-1] == '^'))
-					goto copy_char;
-				/* skip {attrs} after explicit surround closers +} -} =} */
-				if (s > b + 1 && s[-1] == '}'
-				    && (s[-2] == '+' || s[-2] == '-' || s[-2] == '='))
-					goto copy_char;
-				/* skip {attrs} after [text](url) — dolink handles link attrs */
-				if (s > b && s[-1] == ')') {
-					const char *rp = s - 2;
-					int d = 1;
-					while (rp >= b && d > 0) {
-						if (*rp == ')') d++;
-						if (*rp == '(') d--;
-						rp--;
-					}
-					if (rp >= b && *rp == ']') {
-						/* found ](...)  before { — skip this {attrs} */
-						goto copy_char;
-					}
-				}
-				int preceded_by_word = (s > b && s[-1] != ' ' && s[-1] != '\n'
-				    && s[-1] != '\t');
-				/* skip known {X openers (emphasis, quotes) */
-				if (s + 1 < p && (s[1] == '_' || s[1] == '*' || s[1] == '~'
-				    || s[1] == '^' || s[1] == '+' || s[1] == '-' || s[1] == '='
-				    || s[1] == '\'' || s[1] == '"'))
-					goto copy_char;
-				/* find matching } (handles quotes and escapes) */
-				{
-					const char *q = s + 1;
-					while (q < p && *q != '}') {
-						if (*q == '\\' && q + 1 < p) q += 2;
-						else if (*q == '"') {
-							q++;
-							while (q < p && *q != '"') {
-								if (*q == '\\' && q + 1 < p) q += 2;
-								else q++;
-							}
-							if (q < p) q++;
-						} else q++;
-					}
-					if (q < p && *q == '}') {
-						/* validate attrs */
-						char *ta;
-						/* empty {}, or a comment carrying no attrs. A
-						 * comment at the very start is left to doreplace:
-						 * a multi-line one there was already rejected as a
-						 * block attribute and stays literal (djot.js). */
-						int empty = (q == s + 1)
-						    || (s > b && attrs_comment_only(s + 1, q));
-						int valid = parse_attrs(s + 1, q, &ta) || empty;
-						free(ta);
-						if (valid) {
-							if (empty) {
-								/* nothing to attach — consume silently */
-								s = q + 1;
-								transformed = 1;
-								continue;
-							}
-							if (preceded_by_word) {
-								/* find word start — stop at space, tags, quotes,
-								 * and emphasis delimiters if they have a matching closer */
-								int stop_at_emph = 0;
-								{
-									const char *r = q + 1;
-									while (r < p && (*r == ' ' || *r == '\t')) r++;
-									if (r < p && (*r == '*' || *r == '_'))
-										stop_at_emph = 1;
-								}
-								int wstart = nb.len;
-								while (wstart > 0
-								    && nb.s[wstart-1] != ' '
-								    && nb.s[wstart-1] != '\n'
-								    && nb.s[wstart-1] != '\t'
-								    && nb.s[wstart-1] != '>'
-								    && nb.s[wstart-1] != '"'
-								    && !(stop_at_emph && (nb.s[wstart-1] == '*'
-								        || nb.s[wstart-1] == '_')))
-									wstart--;
-								/* wrap the word in [ ] so dolink's span
-								 * syntax picks the attributes up */
-								buf_addc(&nb, 0);
-								buf_addc(&nb, 0);
-								memmove(nb.s + wstart + 1, nb.s + wstart,
-								    nb.len - 2 - wstart);
-								nb.s[wstart] = '[';
-								nb.s[nb.len - 1] = ']';
-								/* copy {attrs}, escaping unescaped * and _ in quoted values */
-								while (s <= q) {
-									if (*s == '"' && s > b && s < q) {
-										buf_addc(&nb, *s++);
-										while (s < q && *s != '"') {
-											if (*s == '\\' && s + 1 < q) {
-												buf_addc(&nb, *s++);
-												buf_addc(&nb, *s++);
-												continue;
-											}
-											if (*s == '*' || *s == '_')
-												buf_addc(&nb, '\\');
-											buf_addc(&nb, *s++);
-										}
-									}
-									buf_addc(&nb, *s++);
-								}
-							} else {
-								/* attrs preceded by space/start — consume silently */
-								s = q + 1;
-							}
-							transformed = 1;
-							continue;
-						}
-						/* not valid attrs — copy {..} literally to prevent
-						 * smart replacement of contents (e.g. -- in {1--}) */
-						buf_add(&nb, s, q + 1 - s);
-						s = q + 1;
-						transformed = 1;
-						continue;
-					}
-					/* no closing `}` in [s+1, p): cache so later `{`s skip */
-					no_close_after = s;
-				}
-			}
-		copy_char:
-			buf_addc(&nb, *s++);
+			attr_emit(pending_attrs);
 		}
-
-		if (!tight) {
-			oputs("<p");
-			if (has_pending()) {
-				const char *pid = attr_find(pending_attrs, "id");
-				if (pid && pid[0]) {
-					char idbuf[256];
-					snprintf(idbuf, sizeof(idbuf), "%s", pid);
-					dedup_id(idbuf, sizeof(idbuf));
-					attr_put(&pending_attrs, &cap_pattr,
-					    "id", idbuf, ATTR_SET);
-				}
-				attr_emit(pending_attrs);
-			}
-			clear_pending();
-			oputc('>');
-		}
-		if (transformed) {
-			/* a paragraph of nothing but empty or wordless {...}
-			 * leaves nb empty, and NULL + 0 is undefined */
-			buf_end(&nb);
-			process(nb.s, nb.s + nb.len, 0);
-		} else {
-			process(b, p, 0);
-		}
-		free(nb.s);
+		clear_pending();
+		oputc('>');
 	}
+	para_start = b;
+	process(b, p, 0);
+	para_start = NULL;
 	if (!tight) oputs("</p>");
 	oputc('\n');
 	return -(end - start);
@@ -2290,9 +2179,12 @@ dolinebreak(const char *b, const char *e, int n)
 		}
 		if (b + 1 < e && b[1] == ' ') {
 			oputs("&nbsp;");
+			sc.txt_at = olen;
 			return 2;
 		}
 		if (b + 1 < e && isasciipunct(b[1])) {
+			/* the escaped character starts a run of text */
+			sc.txt_at = olen;
 			hprint(b + 1, b + 2);
 			return 2;
 		}
@@ -2433,6 +2325,8 @@ close_tag(const char *tag)
 	oputc('>');
 }
 
+#define DELIMS "_*^~+-="
+
 static int
 dosurround(const char *b, const char *e, int n)
 {
@@ -2440,6 +2334,7 @@ dosurround(const char *b, const char *e, int n)
 	char ch, after;
 	int explicit_open = 0; /* {_ or {* */
 	int consumed_open = 0; /* extra chars consumed for { */
+	int k;
 
 	if (n) return 0;
 
@@ -2521,9 +2416,16 @@ dosurround(const char *b, const char *e, int n)
 	 * kinds recording matches, then emitting -- djot.js's shape, not
 	 * this one. No corpus file is affected. */
 	start = b + 1 + consumed_open;
-	{
+	k = (int)(strchr(DELIMS, ch) - DELIMS);
+	if (explicit_open || sc.s_nc_e[k] != e || b < sc.s_nc_b[k]) {
 	int inner_openers = 0;
 	int seen_nondelim = 0;
+	/* Cache the scan as failed for every later opener when it reached
+	 * e, saw no closer at all, and skipped no `ch` inside a code span,
+	 * autolink or URL: a later scan inspects a subset of the same
+	 * positions. (doinlineattr consumes an attribute block whole, so
+	 * no later opener starts inside one.) */
+	int cacheable = !explicit_open;
 	for (p = start; p < e; p++) {
 		if (*p != ch) seen_nondelim = 1;
 		if (*p == '\\' && p + 1 < e) { p++; continue; }
@@ -2532,9 +2434,19 @@ dosurround(const char *b, const char *e, int n)
 			p++; /* skip the { and the delimiter will be skipped by loop */
 			continue;
 		}
+		/* an attribute block is no text: its quotes and braces
+		 * are not delimiters */
+		if (*p == '{') {
+			const char *q = attrs_end(p, e);
+			if (q) {
+				p = q - 1;
+				continue;
+			}
+		}
 		if (*p == '`') { /* skip code spans */
 			const char *q = skip_code_span(p, e);
 			if (!q) break;
+			if (memchr(p, ch, q - p)) cacheable = 0;
 			p = q - 1;
 			continue;
 		}
@@ -2546,6 +2458,7 @@ dosurround(const char *b, const char *e, int n)
 			while (q < e && *q != '>' && *q != '<' && *q != '\n') q++;
 			if (q < e && *q == '>' &&
 			    (memchr(p+1, ':', q-p-1) || memchr(p+1, '@', q-p-1))) {
+				if (memchr(p, ch, q - p)) cacheable = 0;
 				p = q;
 				continue;
 			}
@@ -2600,12 +2513,14 @@ dosurround(const char *b, const char *e, int n)
 				/* complete link with delim in text: don't skip */
 			} else if (q < e && *q == '(' && !has_delim) {
 				/* skip the url part only */
+				const char *u = q;
 				depth = 1; q++;
 				while (q < e && depth > 0) {
 					if (*q == '(') depth++;
 					if (*q == ')') depth--;
 					q++;
 				}
+				if (memchr(u, ch, q - u)) cacheable = 0;
 				p = q - 1;
 				continue;
 			}
@@ -2635,6 +2550,7 @@ dosurround(const char *b, const char *e, int n)
 			}
 
 			if (p == start) { is_closer = 0; is_opener = 1; }
+			if (is_closer) cacheable = 0;
 
 			if (is_closer && inner_openers > 0) {
 				/* a closer opener claims this closer */
@@ -2662,6 +2578,7 @@ dosurround(const char *b, const char *e, int n)
 				inner_openers++;
 		}
 	}
+	if (cacheable && p >= e) { sc.s_nc_e[k] = e; sc.s_nc_b[k] = b; }
 	}
 	/* Single-delim scan failed. For run >= 3 the inner_openers logic
 	 * is the same regardless of where in the run we start, so no inner
@@ -3033,6 +2950,11 @@ doquote(const char *b, const char *e, int n)
 		}
 		/* an explicitly marked opener is not ours to match */
 		if (*p == '{' && p + 1 < e && p[1] == ch) { p++; continue; }
+		if (*p == '{') {	/* nor is anything in attributes */
+			const char *q = attrs_end(p, e);
+			if (q) p = q - 1;
+			continue;
+		}
 		if (*p != ch) continue;
 		explicit_close = (p + 1 < e && p[1] == '}');
 		if (!explicit_open != !explicit_close) continue;
@@ -3065,6 +2987,50 @@ doquote(const char *b, const char *e, int n)
 	return 1 + consumed_open;
 }
 
+/* {attrs} that no element before them claimed. djot.js attaches them
+ * to the preceding inline; for a run of text that means its last word,
+ * which is already in the output: wrap it in a span. Attributes with
+ * no word to take them -- after a space, or after an element whose parser left them --
+ * are dropped, as djot.js drops what it cannot render. */
+static int
+doinlineattr(const char *b, const char *e)
+{
+	const char *q;
+	char *a;
+	int w;
+
+	q = scan_inline_attrs(b, e, &a);
+	if (!a) return 0;
+	/* Opening a paragraph, a block spanning lines is one that failed
+	 * as block attributes, and djot.js leaves it as text
+	 * (attributes.test). */
+	if (b == para_start && memchr(b, '\n', attrs_end(b, e) - b)) {
+		free(a);
+		return 0;
+	}
+	for (w = olen; w > sc.txt_at && !isws(obuf[w - 1]); w--)
+		;
+	if (w < olen && a[0]) {
+		int o = olen, tlen;
+		char *tag;
+
+		oputs("<span");
+		attr_emit(a);
+		oputc('>');
+		/* rotate the tag from the end to the word's start */
+		tlen = olen - o;
+		if (!(tag = malloc(tlen))) die("malloc");
+		memcpy(tag, obuf + o, tlen);
+		memmove(obuf + w + tlen, obuf + w, o - w);
+		memcpy(obuf + w, tag, tlen);
+		free(tag);
+		oputs("</span>");
+		sc.txt_at = olen;
+	}
+	free(a);
+	return q - b;
+}
+
 static int
 doreplace(const char *b, const char *e, int n)
 {
@@ -3093,16 +3059,20 @@ doreplace(const char *b, const char *e, int n)
 	    && !isalpha((unsigned char)b[1])) {
 		if (!(sc.nc_e == e && b >= sc.nc_b && b < sc.nc_eol)) {
 			const char *q = b + 1;
-			while (q < e && *q != '}' && *q != '\n') q++;
+			/* not past another `{`, which may open attributes */
+			while (q < e && *q != '}' && *q != '\n' && *q != '{')
+				q++;
 			if (q < e && *q == '}') {
 				hprint(b, q + 1);
 				return q + 1 - b;
 			}
 			/* scan stopped at `\n` or e without finding `}`: cache
 			 * the run so later `{`s on this line short-circuit. */
-			sc.nc_e = e;
-			sc.nc_b = b;
-			sc.nc_eol = q;
+			if (q >= e || *q == '\n') {
+				sc.nc_e = e;
+				sc.nc_b = b;
+				sc.nc_eol = q;
+			}
 		}
 	}
 
@@ -3155,11 +3125,12 @@ process(const char *b, const char *e, int newblock)
 {
 	const char *p;
 	struct scan save = sc;
-	int affected;
+	int affected, o0;
 	int allow_block = newblock;
 
 	memset(&sc, 0, sizeof sc);
 	sc.base = b;
+	sc.txt_at = olen;
 	for (p = b; p < e; ) {
 		if (newblock) {
 			int had_blank = 0;
@@ -3175,6 +3146,7 @@ process(const char *b, const char *e, int newblock)
 		}
 
 		affected = 0;
+		o0 = olen;
 		if (newblock) {
 			/* dispatch block parsers by first non-space byte */
 			const char *q = p;
@@ -3231,7 +3203,8 @@ process(const char *b, const char *e, int newblock)
 				break;
 			case '{':
 				if (!(affected = dosurround(p, e, 0))
-				    && !(affected = doquote(p, e, 0)))
+				    && !(affected = doquote(p, e, 0))
+				    && !(affected = doinlineattr(p, e)))
 					affected = doreplace(p, e, 0);
 				break;
 			case '[':
@@ -3258,6 +3231,12 @@ process(const char *b, const char *e, int newblock)
 		}
 
 		if (affected) {
+			/* An element or a substituted glyph ends the run of
+			 * text that inline attributes attach to; escaping a
+			 * character into an entity does not. */
+			if (!newblock && olen > o0 && (obuf[o0] == '<'
+			    || (unsigned char)obuf[o0] >= 0x80))
+				sc.txt_at = olen;
 			p += abs(affected);
 		} else {
 			oputc(*p++);
