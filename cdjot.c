@@ -2859,7 +2859,9 @@ dolink(const char *b, const char *e, int n)
 		char *sa;
 		const char *aend = scan_inline_attrs(q, e, &sa);
 		/* a span is only a span when a valid attribute follows;
-		 * otherwise the brackets stay literal (matches djot.js) */
+		 * otherwise the brackets stay literal, as syntax.md says.
+		 * djot.js differs: `[t]{bad syntax}` gives an empty <span>
+		 * around t and leaves the braces as text. */
 		if (!sa) return 0;
 		oputs("<span");
 		attr_emit(sa);
