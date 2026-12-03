@@ -900,6 +900,22 @@ next_pipe(const char *p, const char *e)
 	return NULL;
 }
 
+/* a table row starts with | and ends with a | that delimits a cell:
+ * no code span or escape hides it */
+static int
+is_row(const char *p, const char *le)
+{
+	const char *q, *last = NULL;
+
+	while (p < le && *p == ' ') p++;
+	if (p >= le || *p != '|') return 0;
+	for (q = p + 1; (q = next_pipe(q, le)); q++) last = q;
+	if (!last) return 0;
+	for (q = last + 1; q < le && isws(*q); q++)
+		;
+	return q >= le;
+}
+
 /* check if a line is a separator row (e.g. |:--|---:|) */
 static int
 is_sep_row(const char *b, const char *e, int **aligns, int *cap_al, int *ncols)
@@ -919,10 +935,11 @@ is_sep_row(const char *b, const char *e, int **aligns, int *cap_al, int *ncols)
 		GROWA(*aligns, n, *cap_al);
 		(*aligns)[n] = left && right ? 3 : left ? 1 : right ? 2 : 0;
 		n++;
-		if (p >= e || *p != '|') break;
+		if (p >= e || *p != '|') return 0;
 		p++;
 		/* optional space after | for next cell */
 		while (p < e && *p == ' ') p++;
+		if (p < e && isws(*p)) break; /* end of line */
 	}
 	*ncols = n;
 	return n > 0;
@@ -945,30 +962,20 @@ emit_cell(const char *b, const char *ce, int is_header, int align)
 static int
 dotable(const char *b, const char *e, int n)
 {
-	const char *p, *line, *cap;
+	const char *p, *line, *cap, *rows_end;
 	int *aligns = NULL, naligns = 0, cap_al = 0;
 	int is_header = 0;
 
-	if (!n) return 0;
-	p = b;
-	while (p < e && *p == ' ') p++;
-	if (p >= e || *p != '|') return 0;
-
-	/* a row needs a closing pipe: a lone | in text is not a table */
-	if (!next_pipe(p + 1, eol(p, e))) return 0;
+	if (!n || !is_row(b, eol(b, e))) return 0;
 
 	oputs("<table>\n");
 
 	/* scan ahead for caption (blank line then ^ after table rows) */
 	{
 		const char *tl = b;
-		while (tl < e) {
-			const char *tp = tl;
-			while (tp < e && *tp == ' ') tp++;
-			if (tp >= e || *tp != '|') break;
+		while (tl < e && is_row(tl, eol(tl, e)))
 			tl = eol(tl, e);
-		}
-		cap = tl;
+		cap = rows_end = tl;
 		if (cap < e && isblankline(cap, eol(cap, e))) {
 			const char *cl = eol(cap, e);
 			if (cl < e && *cl == '^') {
@@ -988,10 +995,9 @@ dotable(const char *b, const char *e, int n)
 	}
 
 	line = b;
-	while (line < e) {
+	while (line < rows_end) {
 		p = line;
-		while (p < e && *p == ' ') p++;
-		if (p >= e || *p != '|') break;
+		while (*p == ' ') p++;
 
 		/* check if this line is a separator row */
 		{
@@ -1012,7 +1018,7 @@ dotable(const char *b, const char *e, int n)
 				const char *np = nextl;
 				while (np < e && *np == ' ') np++;
 				int sn;
-				if (np < e && *np == '|' && is_sep_row(np, eol(np, e), &aligns, &cap_al, &sn)) {
+				if (nextl < rows_end && is_sep_row(np, eol(np, e), &aligns, &cap_al, &sn)) {
 					is_header = 1;
 					naligns = sn;
 				}

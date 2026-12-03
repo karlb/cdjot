@@ -747,3 +747,45 @@ x $$`y
 .
 <p>x <span class="math display">\[y\]</span></p>
 ```
+
+A table row must end with `|`; the first line that does not ends the
+table. Upstream candidate: tables.test only has a row whose last pipe
+is hidden in a code span.
+
+```
+| a | b
+.
+<p>| a | b</p>
+```
+
+```
+| a | b |
+| c | d
+.
+<table>
+<tr>
+<td>a</td>
+<td>b</td>
+</tr>
+</table>
+<p>| c | d</p>
+```
+
+A separator row has only dashes and colons in its cells; one with text
+after the dashes is an ordinary row. Upstream candidate: no upstream
+case has such a row.
+
+```
+| a |
+|--|- x |
+.
+<table>
+<tr>
+<td>a</td>
+</tr>
+<tr>
+<td>–</td>
+<td>- x</td>
+</tr>
+</table>
+```
