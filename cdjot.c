@@ -2199,6 +2199,17 @@ dolinebreak(const char *b, const char *e, int n)
 	return 0;
 }
 
+static void
+omath(int math, const char *code, int codelen)
+{
+	oprintf("<span class=\"math %s\">%s",
+	    math == 1 ? "inline" : "display",
+	    math == 1 ? "\\(" : "\\[");
+	hprint(code, code + codelen);
+	oputs(math == 1 ? "\\)" : "\\]");
+	oputs("</span>");
+}
+
 static int
 docode(const char *b, const char *e, int n)
 {
@@ -2227,12 +2238,15 @@ docode(const char *b, const char *e, int n)
 	after = skip_code_span(b, e);
 
 	if (!after) {
-		if (math) return 0; /* unclosed math: don't match */
 		/* unclosed: implicit close at end */
 		codelen = e - code;
 		while (codelen > 0 && isws(code[codelen-1])) codelen--;
 		if (codelen >= 2 && code[0] == ' ' && code[codelen-1] == ' ') {
 			code++; codelen -= 2;
+		}
+		if (math) {
+			omath(math, code, codelen);
+			return e - start;
 		}
 		oputs("<code>");
 		hprint(code, code + codelen);
@@ -2267,12 +2281,7 @@ docode(const char *b, const char *e, int n)
 		}
 	}
 	if (math) {
-		oprintf("<span class=\"math %s\">%s",
-		    math == 1 ? "inline" : "display",
-		    math == 1 ? "\\(" : "\\[");
-		hprint(code, code + codelen);
-		oputs(math == 1 ? "\\)" : "\\]");
-		oputs("</span>");
+		omath(math, code, codelen);
 		return after - start;
 	}
 	{

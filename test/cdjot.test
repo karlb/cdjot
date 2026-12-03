@@ -732,3 +732,18 @@ _a_{.c}{.d}
 .
 <p><em class="c d">a</em></p>
 ```
+
+Unclosed math closes at the end of the inline content, like an unclosed
+verbatim span. Upstream candidate: math.test has no unclosed case.
+
+```
+$`e=mc^2
+.
+<p><span class="math inline">\(e=mc^2\)</span></p>
+```
+
+```
+x $$`y
+.
+<p>x <span class="math display">\[y\]</span></p>
+```
