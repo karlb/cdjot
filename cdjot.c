@@ -2259,6 +2259,9 @@ doparagraph(const char *b, const char *e, int n)
 			oputc('>');
 		}
 		if (transformed) {
+			/* a paragraph of nothing but empty or wordless {...}
+			 * leaves nb empty, and NULL + 0 is undefined */
+			buf_end(&nb);
 			process(nb.s, nb.s + nb.len, 0);
 		} else {
 			process(b, p, 0);
