@@ -569,3 +569,112 @@ c
 </li>
 </ol>
 ```
+
+A line at or left of the list's marker column continues an item only
+as lazy paragraph text: a marker there ends the item (a sibling starts
+the next one, anything else ends the list), and there is no paragraph
+to continue right after a blank line or in an item with nothing after
+its marker. cdjot appended such lines to the item. Upstream candidates:
+no upstream case puts these lines at or left of the marker column.
+
+```
++ a
+
+  b
+c
+.
+<ul>
+<li>
+<p>a</p>
+<p>b
+c</p>
+</li>
+</ul>
+```
+
+```
+2. x
+
+   - a
+b. y
+.
+<ol start="2">
+<li>
+x
+<ul>
+<li>
+a
+</li>
+</ul>
+</li>
+</ol>
+<ol start="2" type="a">
+<li>
+y
+</li>
+</ol>
+```
+
+```
+  - a
+- b
+.
+<ul>
+<li>
+a
+</li>
+<li>
+b
+</li>
+</ul>
+```
+
+```
++
+text
+.
+<ul>
+<li>
+</li>
+</ul>
+<p>text</p>
+```
+
+A blank line between items makes the list loose unless a sub-list
+ended there; deeper lines that are only paragraph text are no sub-list.
+The same holds inside an item. Upstream candidates.
+
+```
++ a
+  + b
+
++ c
+.
+<ul>
+<li>
+<p>a
++ b</p>
+</li>
+<li>
+<p>c</p>
+</li>
+</ul>
+```
+
+```
++
+  + b
+
+  c
+.
+<ul>
+<li>
+<ul>
+<li>
+b
+</li>
+</ul>
+c
+</li>
+</ul>
+```

@@ -1698,26 +1698,57 @@ scan_marker(const char *p, const char *e)
 	return m;
 }
 
-/* check if item content has a blank line between non-list text blocks */
+/* Whether item content has a blank line between two blocks, which
+ * makes the list loose. Blank lines before the first block (after an
+ * empty marker line) do not count, nor do ones on either side of a
+ * sub-list: djot.js gives those to the sub-list's items. */
 static int
 item_has_inner_blank(const char *buf, int len)
 {
-	const char *be = buf + len;
-	const char *sp2;
-	for (sp2 = buf; sp2 < be; ) {
-		const char *le = eol(sp2, be);
-		if (isblankline(sp2, le)) {
-			const char *after = skip_blanks(le, be);
-			if (after < be) {
-				const char *np = after + spaces(after, be);
-				if (!scan_marker(np, be).width)
-					return 1;
-			}
-			break;
+	const char *be = buf + len, *p, *block;
+
+	p = block = skip_blanks(buf, be);
+	while (p < be) {
+		const char *le = eol(p, be);
+		if (!isblankline(p, le)) {
+			p = le;
+			continue;
 		}
-		sp2 = le;
+		p = skip_blanks(le, be);
+		if (p < be && !scan_marker(p + spaces(p, be), be).width
+		    && !scan_marker(block + spaces(block, be), be).width)
+			return 1;
+		block = p;
 	}
 	return 0;
+}
+
+/* Whether item content [s, s+len) ends in an open paragraph, which a
+ * lazy line may continue. Not if it is empty or ends in a blank line,
+ * nor if its last line starts a block -- it is the first line, or one
+ * after a blank -- that is bare markers: an empty (sub-)item. */
+static int
+open_para(const char *s, int len)
+{
+	const char *end, *e, *p;
+	int w;
+
+	if (!len)		/* s may be NULL then */
+		return 0;
+	end = e = s + len;
+	if (e[-1] == '\n') e--;	/* the last line's newline */
+	if (e == s || e[-1] == '\n')
+		return 0;
+	p = e;
+	while (p > s && p[-1] != '\n') p--;
+	if (p - 1 > s && p[-2] != '\n')
+		return 1;	/* continues a paragraph */
+	for (;;) {
+		p += spaces(p, e);
+		if (!(w = scan_marker(p, end).width)) break;
+		p += w;
+	}
+	return !isblankline(p, e);
 }
 
 static int
@@ -1781,50 +1812,48 @@ dolist(const char *b, const char *e, int n)
 	loose = 0;
 	{
 		const char *scan = b;
-		int prev_at_top = 1; /* was prev non-blank line at top level? */
 		int pstyles = styles;
+		int prev_blank = 0;	/* the line before was blank */
+		int bare = 0;		/* it was an item's bare marker */
+		int in_sub = 0;		/* in a sub-list since the last item */
 		while (scan < e && !loose) {
 			const char *le = eol(scan, e);
+			int lsp = spaces(scan, e);
+			struct marker it;
+
 			if (isblankline(scan, le)) {
-				const char *nb = skip_blanks(scan, e);
-				if (nb >= e) break;
-				int lsp = spaces(nb, e);
-				/* blank followed by same-level marker, AND
-				 * previous content was also at top level →
-				 * blank between items → loose.
-				 * (blank after deeper content is just a
-				 * sub-list ending, not inter-item blank) */
-				if (lsp == sp && prev_at_top) {
-					if (scan_marker(nb + lsp, e).width)
-						loose = 1;
-				}
-				/* blank followed by indented non-marker
-				 * continuation → inner blank → loose
-				 * (but not if followed by a sub-list marker,
-				 * which is just sub-content) */
-				if (lsp > sp && prev_at_top) {
-					if (!scan_marker(nb + lsp, e).width)
-						loose = 1;
-				}
-				scan = nb;
+				prev_blank = 1;
+				bare = 0;
+				scan = le;
 				continue;
 			}
-			/* track whether this line is at top level */
-			{
-				int lsp = spaces(scan, e);
-				if (lsp == sp) {
-					struct marker it = scan_marker(scan + lsp, e);
-					if (!it.width)
-						break; /* non-marker: list ended */
+			it = scan_marker(scan + lsp, e);
+			if (lsp <= sp) {
+				if (!it.width) {
+					/* lazy text, or the end */
+					if (prev_blank) break;
+				} else {
 					if (it.delim != lm.delim
 					    || !(it.styles & pstyles))
 						break;
 					pstyles &= it.styles;
-					prev_at_top = 1;
-				} else {
-					prev_at_top = 0;
+					/* a blank between items, unless
+					 * a sub-list ended there */
+					if (prev_blank && !in_sub)
+						loose = 1;
+					in_sub = 0;
+					bare = isblankline(scan + lsp
+					    + it.width, le);
+					prev_blank = 0;
+					scan = le;
+					continue;
 				}
+			} else if (it.width && (prev_blank || bare)) {
+				in_sub = 1;	/* a sub-list starts */
+			} else if (prev_blank && !in_sub) {
+				loose = 1;	/* a blank inside an item */
 			}
+			prev_blank = bare = 0;
 			scan = le;
 		}
 	}
@@ -1855,6 +1884,12 @@ dolist(const char *b, const char *e, int n)
 		q = eol(line, e);
 		buf_add(&bf, p, q - p);
 		line = q;
+		/* With nothing after the marker there is no content
+		 * column: any deeper line belongs to the item, and
+		 * stripping one column more than the marker keeps those
+		 * lines' indents relative to each other. */
+		if (isblankline(p, q))
+			indent = item_sp + 1;
 
 		while (line < e) {
 			if (isblankline(line, eol(line, e))) {
@@ -1875,54 +1910,23 @@ dolist(const char *b, const char *e, int n)
 				line = q;
 				continue;
 			}
-			/* at or before marker column */
-			if (sp == marker_col) {
-				struct marker it = scan_marker(line + sp, e);
-				if (it.width) {
-					/* sibling marker → new item */
-					if (it.delim == lm.delim
-					    && (it.styles & styles))
-						break;
-					/* any other marker without preceding blank → end */
-					if (!had_blank) break;
-				}
-			}
-			if (!had_blank) {
-				q = eol(line, e);
-				{
-					int strip = sp;
-					if (strip > indent) strip = indent;
-					else if (strip > marker_col + 1) strip = marker_col + 1;
-					buf_add(&bf, line + strip, q - (line + strip));
-				}
-				line = q;
-				continue;
-			}
-			/* after blank: allow lazy if last content was a sub-list.
-			 * A real sub-list is preceded by a blank line in the
-			 * buffer; otherwise the marker-looking line is just
-			 * indented literal content of the parent item. */
+			/* At or before the marker column a marker ends the
+			 * item, blank line or not: the outer loop takes a
+			 * sibling as the next item, anything else ends the
+			 * list. Other lines continue the item lazily, but
+			 * laziness only continues an open paragraph. */
+			if (scan_marker(line + sp, e).width)
+				break;
+			if (!open_para(bf.s, bf.len))
+				break;
+			q = eol(line, e);
 			{
-				const char *lb = bf.s + bf.len;
-				/* skip trailing blanks in buffer */
-				while (lb > bf.s && lb[-1] == '\n') lb--;
-				/* find start of last line */
-				{
-					const char *ls = lb;
-					while (ls > bf.s && ls[-1] != '\n') ls--;
-					int preceded_by_blank = (ls >= bf.s + 2
-					    && ls[-1] == '\n' && ls[-2] == '\n');
-					if (preceded_by_blank && scan_marker(
-					    ls + spaces(ls, lb), lb).width) {
-						/* last content is sub-list: lazy OK */
-						q = eol(line, e);
-						buf_add(&bf, line, q - line);
-						line = q;
-						continue;
-					}
-				}
+				int strip = sp;
+				if (strip > indent) strip = indent;
+				else if (strip > marker_col + 1) strip = marker_col + 1;
+				buf_add(&bf, line + strip, q - (line + strip));
 			}
-			break;
+			line = q;
 		}
 
 		/* blank between items (not after sub-list) → loose */
@@ -1943,9 +1947,13 @@ dolist(const char *b, const char *e, int n)
 			if (saw_blank || (line < e && isblankline(line, eol(line, e)))) {
 				const char *lp = skip_blanks(line, e);
 				if (lp < e) {
-					const char *np = lp + spaces(lp, e);
-					if (spaces(lp, e) == marker_col
-					    && scan_marker(np, e).width)
+					struct marker it = scan_marker(
+					    lp + spaces(lp, e), e);
+					/* only a sibling: another marker
+					 * starts another list */
+					if (spaces(lp, e) <= marker_col
+					    && it.width && it.delim == lm.delim
+					    && (it.styles & styles))
 						loose = 1;
 				}
 				line = lp;
@@ -1996,8 +2004,10 @@ dolist(const char *b, const char *e, int n)
 					const char *pe = trim_end(bp, split);
 					while (bp < pe && (*bp == ' ' || *bp == '\t'))
 						bp++;
-					process(bp, pe, 0);
-					oputc('\n');
+					if (bp < pe) {
+						process(bp, pe, 0);
+						oputc('\n');
+					}
 					/* post-blank: block */
 					process(split, be, 1);
 				} else {
