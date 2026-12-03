@@ -789,3 +789,14 @@ case has such a row.
 </tr>
 </table>
 ```
+
+In a quoted attribute value a run of spaces and newlines becomes one
+space, and a backslash escapes only punctuation. Upstream candidate:
+attributes.test has neither.
+
+```
+[x]{k="a
+   b  c\d\""}
+.
+<p><span k="a b c\d&quot;">x</span></p>
+```

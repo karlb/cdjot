@@ -609,8 +609,18 @@ parse_attrs(const char *b, const char *e, char **outp)
 			p++;
 			if (p < e && *p == '"') {
 				p++;
+				/* a run of spaces and newlines becomes one
+				 * space; a line's indentation goes too */
 				while (p < e && *p != '"') {
-					if (*p == '\\' && p + 1 < e) p++;
+					if (*p == ' ' || *p == '\n' || *p == '\r') {
+						if (!n || val[n-1] != ' ')
+							val[n++] = ' ';
+						if (*p++ == '\n')
+							while (p < e && (*p == ' ' || *p == '\t'))
+								p++;
+						continue;
+					}
+					if (*p == '\\' && p + 1 < e && isasciipunct(p[1])) p++;
 					if (*p) val[n++] = *p;
 					p++;
 				}
