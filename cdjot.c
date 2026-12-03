@@ -1555,7 +1555,15 @@ dothematicbreak(const char *b, const char *e, int n)
  * scan_marker returns one by value, so the width travels with what it
  * describes and a caller asking only whether a marker is there can say
  * scan_marker(p, e).width. */
-struct marker { int width, style, start; char delim, mch; };
+struct marker { int width, styles, start; char delim, mch; };
+
+/* A marker's candidate styles, as bits of a mask indexed like typattr
+ * in dolist. A lone roman digit is ambiguous -- `i.` reads as roman one
+ * or alpha nine -- and carries both bits, as djot.js's getListStyles
+ * gives it both styles. start is the value under the preferred style,
+ * roman when both are possible. */
+enum { LS_BULLET = 1, LS_DECIMAL = 2, LS_LALPHA = 4, LS_UALPHA = 8,
+    LS_LROMAN = 16, LS_UROMAN = 32 };
 
 /* Value of one roman digit, in the case `upper` selects, or 0. */
 static int
@@ -1587,7 +1595,26 @@ roman_val(const char *b, const char *e, int upper)
 	return total > 0 ? total : -1;
 }
 
-/* style: 0=bullet 1=decimal 2=lower-alpha 3=upper-alpha 4=lower-roman 5=upper-roman */
+/* Set m's styles and start for the letters [p, q) of an alpha or roman
+ * marker. Returns the styles, 0 when the letters are neither: a single
+ * letter, or a run of roman digits all in the case of the first. */
+static int
+letter_styles(struct marker *m, const char *p, const char *q)
+{
+	int up = isupper((unsigned char)*p), r = roman_val(p, q, up);
+
+	m->styles = 0;
+	if (q == p + 1 && isalpha((unsigned char)*p)) {
+		m->styles = up ? LS_UALPHA : LS_LALPHA;
+		m->start = tolower((unsigned char)*p) - 'a' + 1;
+	}
+	if (r > 0) {
+		m->styles |= up ? LS_UROMAN : LS_LROMAN;
+		m->start = r;
+	}
+	return m->styles;
+}
+
 static struct marker
 scan_marker(const char *p, const char *e)
 {
@@ -1601,7 +1628,7 @@ scan_marker(const char *p, const char *e)
 	if (*p == '-' || *p == '*' || *p == '+') {
 		if (p + 1 >= e || (p[1] != ' ' && p[1] != '\t' && p[1] != '\n'))
 			return m;
-		m.style = 0; m.start = 0; m.mch = *p; m.delim = *p;
+		m.styles = LS_BULLET; m.mch = *p; m.delim = *p;
 		p++;
 		if (p < e && *p == ' ') p++;
 		m.width = p - s;
@@ -1624,34 +1651,19 @@ scan_marker(const char *p, const char *e)
 				num = num * 10 + (*r++ - '0');
 			}
 			if (r == q) {
-				m.style = 1; m.start = num; m.delim = '(';
+				m.styles = LS_DECIMAL; m.start = num; m.delim = '(';
 				q += 2; /* past ) and space */
 				if (q[-1] != ' ' && q[-1] != '\n') q--;
 				m.width = q - s;
 		return m;
 			}
 		}
-		/* single letter: alpha first */
-		if (isalpha((unsigned char)*p) && q == p + 1) {
-			m.style = isupper((unsigned char)*p) ? 3 : 2;
-			m.start = tolower((unsigned char)*p) - 'a' + 1;
-			m.delim = '(';
-			q++;
-			if (q < e && *q == ' ') q++;
-			m.width = q - s;
-		return m;
-		}
-		/* multi-letter: try roman */
-		num = roman_val(p, q, isupper((unsigned char)*p));
-		if (num > 0) {
-			m.style = isupper((unsigned char)*p) ? 5 : 4;
-			m.start = num;
-			m.delim = '(';
-			q++;
-			if (q < e && *q == ' ') q++;
-			m.width = q - s;
-		return m;
-		}
+		/* letters */
+		if (!letter_styles(&m, p, q)) return m;
+		m.delim = '(';
+		q++;
+		if (q < e && *q == ' ') q++;
+		m.width = q - s;
 		return m;
 	}
 
@@ -1666,7 +1678,7 @@ scan_marker(const char *p, const char *e)
 		m.delim = *p++;
 		if (p >= e || (*p != ' ' && *p != '\n')) return m;
 		if (*p == ' ') p++;
-		m.style = 1; m.start = num;
+		m.styles = LS_DECIMAL; m.start = num;
 		m.width = p - s;
 		return m;
 	}
@@ -1677,25 +1689,10 @@ scan_marker(const char *p, const char *e)
 		while (q < e && isalpha((unsigned char)*q)) q++;
 		if (q >= e || (*q != '.' && *q != ')')) return m;
 		if (q + 1 >= e || (q[1] != ' ' && q[1] != '\n')) return m;
-		/* single letter: try alpha first */
-		if (q == p + 1) {
-			m.style = isupper((unsigned char)*p) ? 3 : 2;
-			m.start = tolower((unsigned char)*p) - 'a' + 1;
-			m.delim = *q++;
-			if (q < e && *q == ' ') q++;
-			m.width = q - s;
-		return m;
-		}
-		/* multi-letter: try roman */
-		num = roman_val(p, q, isupper((unsigned char)*p));
-		if (num > 0) {
-			m.style = isupper((unsigned char)*p) ? 5 : 4;
-			m.start = num;
-			m.delim = *q++;
-			if (q < e && *q == ' ') q++;
-			m.width = q - s;
-		return m;
-		}
+		if (!letter_styles(&m, p, q)) return m;
+		m.delim = *q++;
+		if (q < e && *q == ' ') q++;
+		m.width = q - s;
 		return m;
 	}
 	return m;
@@ -1730,8 +1727,10 @@ dolist(const char *b, const char *e, int n)
 	    " type=\"i\"", " type=\"I\"" };
 	const char *p, *q, *line;
 	struct buf bf;
-	int sp, indent, loose, had_blank;
+	int sp, indent, loose, had_blank, open_at = 0;
 	struct marker lm;	/* the marker this list is built from */
+	int styles;		/* lm's styles every item so far shares */
+	const char *mk;		/* where lm is */
 
 	if (!n) return 0;
 	p = b;
@@ -1739,51 +1738,23 @@ dolist(const char *b, const char *e, int n)
 	if (sp > 3) return 0;
 	p += sp;
 
+	mk = p;
 	lm = scan_marker(p, e);
 	indent = lm.width;
 	if (!indent) return 0;
 	indent += sp;
-
-	/* disambiguate alpha vs roman: check second item */
-	if (lm.style == 2 || lm.style == 3) {
-		/* single-letter alpha — could be roman? */
-		const char *p2 = p + indent - sp;
-		const char *line2;
-		int rval = roman_val(p, p + 1, lm.style == 3);
-		if (rval > 0) {
-			line2 = skip_blanks(eol(b, e), e);
-			if (line2 < e) {
-				struct marker it;
-				p2 = line2 + spaces(line2, e);
-				it = scan_marker(p2, e);
-				if (it.width) {
-					if ((it.style == 4 || it.style == 5) && it.delim == lm.delim) {
-						/* second item is roman — switch */
-						lm.style = (lm.style == 2) ? 4 : 5;
-						lm.start = rval;
-					} else if (it.style == lm.style && it.delim == lm.delim) {
-						/* second item is also alpha, check if repeated roman */
-						int rval2 = roman_val(p2, p2 + 1, lm.style == 3);
-						if (rval2 == rval) {
-							lm.style = (lm.style == 2) ? 4 : 5;
-							lm.start = rval;
-						}
-					}
-				}
-			}
-		}
-	}
+	styles = lm.styles;
 
 	/* detect task list: first item starts with [ ] or [x] */
 	int is_task = 0;
-	if (lm.style == 0) {
+	if (lm.mch) {
 		const char *tc = p + indent - sp;
 		if (tc + 2 < e && tc[0] == '[' && (tc[1] == ' ' || tc[1] == 'x')
 		    && tc[2] == ']' && (tc + 3 >= e || tc[3] == ' ' || tc[3] == '\n'))
 			is_task = 1;
 	}
 
-	if (lm.style == 0) {
+	if (lm.mch) {
 		if (is_task)
 			attr_put(&pending_attrs, &cap_pattr, "class",
 			    "task-list", ATTR_PREPEND);
@@ -1794,9 +1765,9 @@ dolist(const char *b, const char *e, int n)
 		}
 		oputs(">\n");
 	} else {
+		/* start and type wait for the items to settle the style */
 		oputs("<ol");
-		if (lm.start != 1) oprintf(" start=\"%d\"", lm.start);
-		oputs(typattr[lm.style]);
+		open_at = olen;
 		emit_pending();
 		oputs(">\n");
 	}
@@ -1811,6 +1782,7 @@ dolist(const char *b, const char *e, int n)
 	{
 		const char *scan = b;
 		int prev_at_top = 1; /* was prev non-blank line at top level? */
+		int pstyles = styles;
 		while (scan < e && !loose) {
 			const char *le = eol(scan, e);
 			if (isblankline(scan, le)) {
@@ -1844,10 +1816,10 @@ dolist(const char *b, const char *e, int n)
 					struct marker it = scan_marker(scan + lsp, e);
 					if (!it.width)
 						break; /* non-marker: list ended */
-					if (lm.style == 0 ?
-					    (it.style != 0 || it.mch != lm.mch) :
-					    (it.delim != lm.delim))
+					if (it.delim != lm.delim
+					    || !(it.styles & pstyles))
 						break;
+					pstyles &= it.styles;
 					prev_at_top = 1;
 				} else {
 					prev_at_top = 0;
@@ -1869,21 +1841,12 @@ dolist(const char *b, const char *e, int n)
 		{
 			struct marker it = scan_marker(p, e);
 			item_mw = it.width;
-			if (!item_mw) break;
-			if (lm.style == 0) { if (it.style != 0 || it.mch != lm.mch) break; }
-			else if (it.delim != lm.delim) break;
-			else if (it.style != lm.style) {
-				int compat = 0;
-				if ((lm.style == 4 && it.style == 2) || (lm.style == 5 && it.style == 3)) {
-					/* roman list, alpha item: only if char is a roman digit */
-					const char *rchars = (lm.style == 5) ? "IVXLCDM" : "ivxlcdm";
-					if (strchr(rchars, p[p[0] == '(' ? 1 : 0]))
-						compat = 1;
-				}
-				if ((lm.style == 2 && it.style == 4) || (lm.style == 3 && it.style == 5))
-					compat = 1;
-				if (!compat) break;
-			}
+			/* an item joins if it shares a style with every
+			 * item before it, and narrows the list to those */
+			if (!item_mw || it.delim != lm.delim
+			    || !(it.styles & styles))
+				break;
+			styles &= it.styles;
 		}
 		indent = item_sp + item_mw; /* content column */
 
@@ -1917,11 +1880,8 @@ dolist(const char *b, const char *e, int n)
 				struct marker it = scan_marker(line + sp, e);
 				if (it.width) {
 					/* sibling marker → new item */
-					if (lm.style == 0 && it.style == 0 && it.mch == lm.mch) break;
-					if (lm.style != 0 && it.delim == lm.delim &&
-					    (it.style == lm.style ||
-					    (lm.style >= 4 && it.style == lm.style - 2) ||
-					    (lm.style <= 3 && it.style == lm.style + 2)))
+					if (it.delim == lm.delim
+					    && (it.styles & styles))
 						break;
 					/* any other marker without preceding blank → end */
 					if (!had_blank) break;
@@ -2053,7 +2013,31 @@ dolist(const char *b, const char *e, int n)
 	}
 	}
 
-	oputs(lm.style == 0 ? "</ul>\n" : "</ol>\n");
+	if (lm.mch) {
+		oputs("</ul>\n");
+	} else {
+		/* Roman wins where both readings survive, as djot.js
+		 * takes the first of getListStyles' candidates. */
+		char attrs[48];
+		int style = 0, start = lm.start, len;
+
+		if (styles & (LS_LROMAN | LS_UROMAN))
+			styles &= LS_LROMAN | LS_UROMAN;
+		else if (lm.styles & (LS_LROMAN | LS_UROMAN))
+			start = tolower((unsigned char)mk[*mk == '(']) - 'a' + 1;
+		while (!(styles & 1 << style)) style++;
+		len = 0;
+		if (start != 1)
+			len = snprintf(attrs, sizeof attrs, " start=\"%d\"", start);
+		len += snprintf(attrs + len, sizeof attrs - len, "%s",
+		    typattr[style]);
+		/* grow the output by len, then open the gap at open_at */
+		owrite(attrs, len);
+		memmove(obuf + open_at + len, obuf + open_at,
+		    olen - len - open_at);
+		memcpy(obuf + open_at, attrs, len);
+		oputs("</ol>\n");
+	}
 	return -(line - b);
 }
 

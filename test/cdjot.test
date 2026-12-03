@@ -514,3 +514,58 @@ right is open upstream as jgm/djot.js#144.
 <h1 a="b" class="c">abc</h1>
 </section>
 ```
+
+A list's style is the first of the candidate styles every item shares,
+roman before alpha, so a lone roman letter reads as roman until an item
+rules it out, and once ruled out it stays out. cdjot used to decide from
+the second item alone, preferring alpha, and read the `(i)` form at the
+wrong offset. Upstream candidates: upstream's ambiguous cases are all
+`i.`, decided by their first two items.
+
+```
+(i) a
+(ii) b
+.
+<ol type="i">
+<li>
+a
+</li>
+<li>
+b
+</li>
+</ol>
+```
+
+```
+c. a
+d. b
+.
+<ol start="100" type="i">
+<li>
+a
+</li>
+<li>
+b
+</li>
+</ol>
+```
+
+```
+i. a
+j. b
+ii. c
+.
+<ol start="9" type="a">
+<li>
+a
+</li>
+<li>
+b
+</li>
+</ol>
+<ol start="2" type="i">
+<li>
+c
+</li>
+</ol>
+```
