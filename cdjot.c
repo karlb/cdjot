@@ -1548,10 +1548,14 @@ dothematicbreak(const char *b, const char *e, int n)
 	return -(eol(b, e) - b);
 }
 
-/* A list marker: its kind, the number it stands for, the punctuation
- * that delimits it, and -- for bullets -- the character itself. Two
- * markers start the same list when these agree. */
-struct marker { int style, start; char delim, mch; };
+/* A list marker: how wide it is including the trailing space (0 when
+ * there is no marker here), its kind, the number it stands for, the
+ * punctuation that delimits it, and -- for bullets -- the character
+ * itself. Two markers start the same list when the latter four agree.
+ * scan_marker returns one by value, so the width travels with what it
+ * describes and a caller asking only whether a marker is there can say
+ * scan_marker(p, e).width. */
+struct marker { int width, style, start; char delim, mch; };
 
 /* Value of one roman digit, in the case `upper` selects, or 0. */
 static int
@@ -1583,24 +1587,25 @@ roman_val(const char *b, const char *e, int upper)
 	return total > 0 ? total : -1;
 }
 
-/* Returns offset past marker+space, or 0, describing the marker in *m.
- * style: 0=bullet 1=decimal 2=lower-alpha 3=upper-alpha 4=lower-roman 5=upper-roman */
-static int
-scan_marker(const char *p, const char *e, struct marker *m)
+/* style: 0=bullet 1=decimal 2=lower-alpha 3=upper-alpha 4=lower-roman 5=upper-roman */
+static struct marker
+scan_marker(const char *p, const char *e)
 {
+	struct marker m = { 0, 0, 0, 0, 0 };
 	const char *q, *s = p;
 	int num;
 
-	if (p >= e) return 0;
+	if (p >= e) return m;
 
 	/* bullet */
 	if (*p == '-' || *p == '*' || *p == '+') {
 		if (p + 1 >= e || (p[1] != ' ' && p[1] != '\t' && p[1] != '\n'))
-			return 0;
-		m->style = 0; m->start = 0; m->mch = *p; m->delim = *p;
+			return m;
+		m.style = 0; m.start = 0; m.mch = *p; m.delim = *p;
 		p++;
 		if (p < e && *p == ' ') p++;
-		return p - s;
+		m.width = p - s;
+		return m;
 	}
 
 	/* (X) style */
@@ -1608,86 +1613,92 @@ scan_marker(const char *p, const char *e, struct marker *m)
 		p++;
 		q = p;
 		while (q < e && *q != ')' && *q != '\n') q++;
-		if (q >= e || *q != ')') return 0;
-		if (q + 1 >= e || (q[1] != ' ' && q[1] != '\n')) return 0;
+		if (q >= e || *q != ')') return m;
+		if (q + 1 >= e || (q[1] != ' ' && q[1] != '\n')) return m;
 		/* try decimal */
 		if (isdigit((unsigned char)*p)) {
 			num = 0;
 			const char *r = p;
 			while (r < q && isdigit((unsigned char)*r)) {
-				if (num > 99999999) return 0;
+				if (num > 99999999) return m;
 				num = num * 10 + (*r++ - '0');
 			}
 			if (r == q) {
-				m->style = 1; m->start = num; m->delim = '(';
+				m.style = 1; m.start = num; m.delim = '(';
 				q += 2; /* past ) and space */
 				if (q[-1] != ' ' && q[-1] != '\n') q--;
-				return q - s;
+				m.width = q - s;
+		return m;
 			}
 		}
 		/* single letter: alpha first */
 		if (isalpha((unsigned char)*p) && q == p + 1) {
-			m->style = isupper((unsigned char)*p) ? 3 : 2;
-			m->start = tolower((unsigned char)*p) - 'a' + 1;
-			m->delim = '(';
+			m.style = isupper((unsigned char)*p) ? 3 : 2;
+			m.start = tolower((unsigned char)*p) - 'a' + 1;
+			m.delim = '(';
 			q++;
 			if (q < e && *q == ' ') q++;
-			return q - s;
+			m.width = q - s;
+		return m;
 		}
 		/* multi-letter: try roman */
 		num = roman_val(p, q, isupper((unsigned char)*p));
 		if (num > 0) {
-			m->style = isupper((unsigned char)*p) ? 5 : 4;
-			m->start = num;
-			m->delim = '(';
+			m.style = isupper((unsigned char)*p) ? 5 : 4;
+			m.start = num;
+			m.delim = '(';
 			q++;
 			if (q < e && *q == ' ') q++;
-			return q - s;
+			m.width = q - s;
+		return m;
 		}
-		return 0;
+		return m;
 	}
 
 	/* decimal: N. or N) */
 	if (isdigit((unsigned char)*p)) {
 		num = 0;
 		while (p < e && isdigit((unsigned char)*p)) {
-			if (num > 99999999) return 0;
+			if (num > 99999999) return m;
 			num = num * 10 + (*p++ - '0');
 		}
-		if (p >= e || (*p != '.' && *p != ')')) return 0;
-		m->delim = *p++;
-		if (p >= e || (*p != ' ' && *p != '\n')) return 0;
+		if (p >= e || (*p != '.' && *p != ')')) return m;
+		m.delim = *p++;
+		if (p >= e || (*p != ' ' && *p != '\n')) return m;
 		if (*p == ' ') p++;
-		m->style = 1; m->start = num;
-		return p - s;
+		m.style = 1; m.start = num;
+		m.width = p - s;
+		return m;
 	}
 
 	/* alpha or roman: X. or X) */
 	if (isalpha((unsigned char)*p)) {
 		q = p;
 		while (q < e && isalpha((unsigned char)*q)) q++;
-		if (q >= e || (*q != '.' && *q != ')')) return 0;
-		if (q + 1 >= e || (q[1] != ' ' && q[1] != '\n')) return 0;
+		if (q >= e || (*q != '.' && *q != ')')) return m;
+		if (q + 1 >= e || (q[1] != ' ' && q[1] != '\n')) return m;
 		/* single letter: try alpha first */
 		if (q == p + 1) {
-			m->style = isupper((unsigned char)*p) ? 3 : 2;
-			m->start = tolower((unsigned char)*p) - 'a' + 1;
-			m->delim = *q++;
+			m.style = isupper((unsigned char)*p) ? 3 : 2;
+			m.start = tolower((unsigned char)*p) - 'a' + 1;
+			m.delim = *q++;
 			if (q < e && *q == ' ') q++;
-			return q - s;
+			m.width = q - s;
+		return m;
 		}
 		/* multi-letter: try roman */
 		num = roman_val(p, q, isupper((unsigned char)*p));
 		if (num > 0) {
-			m->style = isupper((unsigned char)*p) ? 5 : 4;
-			m->start = num;
-			m->delim = *q++;
+			m.style = isupper((unsigned char)*p) ? 5 : 4;
+			m.start = num;
+			m.delim = *q++;
 			if (q < e && *q == ' ') q++;
-			return q - s;
+			m.width = q - s;
+		return m;
 		}
-		return 0;
+		return m;
 	}
-	return 0;
+	return m;
 }
 
 /* check if item content has a blank line between non-list text blocks */
@@ -1701,9 +1712,8 @@ item_has_inner_blank(const char *buf, int len)
 		if (isblankline(sp2, le)) {
 			const char *after = skip_blanks(le, be);
 			if (after < be) {
-				struct marker it;
 				const char *np = after + spaces(after, be);
-				if (!scan_marker(np, be, &it))
+				if (!scan_marker(np, be).width)
 					return 1;
 			}
 			break;
@@ -1729,7 +1739,8 @@ dolist(const char *b, const char *e, int n)
 	if (sp > 3) return 0;
 	p += sp;
 
-	indent = scan_marker(p, e, &lm);
+	lm = scan_marker(p, e);
+	indent = lm.width;
 	if (!indent) return 0;
 	indent += sp;
 
@@ -1744,7 +1755,8 @@ dolist(const char *b, const char *e, int n)
 			if (line2 < e) {
 				struct marker it;
 				p2 = line2 + spaces(line2, e);
-				if (scan_marker(p2, e, &it)) {
+				it = scan_marker(p2, e);
+				if (it.width) {
 					if ((it.style == 4 || it.style == 5) && it.delim == lm.delim) {
 						/* second item is roman — switch */
 						lm.style = (lm.style == 2) ? 4 : 5;
@@ -1811,8 +1823,7 @@ dolist(const char *b, const char *e, int n)
 				 * (blank after deeper content is just a
 				 * sub-list ending, not inter-item blank) */
 				if (lsp == sp && prev_at_top) {
-					struct marker it;
-					if (scan_marker(nb + lsp, e, &it))
+					if (scan_marker(nb + lsp, e).width)
 						loose = 1;
 				}
 				/* blank followed by indented non-marker
@@ -1820,8 +1831,7 @@ dolist(const char *b, const char *e, int n)
 				 * (but not if followed by a sub-list marker,
 				 * which is just sub-content) */
 				if (lsp > sp && prev_at_top) {
-					struct marker it;
-					if (!scan_marker(nb + lsp, e, &it))
+					if (!scan_marker(nb + lsp, e).width)
 						loose = 1;
 				}
 				scan = nb;
@@ -1831,8 +1841,8 @@ dolist(const char *b, const char *e, int n)
 			{
 				int lsp = spaces(scan, e);
 				if (lsp == sp) {
-					struct marker it;
-					if (!scan_marker(scan + lsp, e, &it))
+					struct marker it = scan_marker(scan + lsp, e);
+					if (!it.width)
 						break; /* non-marker: list ended */
 					if (lm.style == 0 ?
 					    (it.style != 0 || it.mch != lm.mch) :
@@ -1857,8 +1867,8 @@ dolist(const char *b, const char *e, int n)
 		item_sp = spaces(line, e);
 		p = line + item_sp;
 		{
-			struct marker it;
-			item_mw = scan_marker(p, e, &it);
+			struct marker it = scan_marker(p, e);
+			item_mw = it.width;
 			if (!item_mw) break;
 			if (lm.style == 0) { if (it.style != 0 || it.mch != lm.mch) break; }
 			else if (it.delim != lm.delim) break;
@@ -1904,8 +1914,8 @@ dolist(const char *b, const char *e, int n)
 			}
 			/* at or before marker column */
 			if (sp == marker_col) {
-				struct marker it;
-				if (scan_marker(line + sp, e, &it)) {
+				struct marker it = scan_marker(line + sp, e);
+				if (it.width) {
 					/* sibling marker → new item */
 					if (lm.style == 0 && it.style == 0 && it.mch == lm.mch) break;
 					if (lm.style != 0 && it.delim == lm.delim &&
@@ -1942,9 +1952,8 @@ dolist(const char *b, const char *e, int n)
 					while (ls > bf.s && ls[-1] != '\n') ls--;
 					int preceded_by_blank = (ls >= bf.s + 2
 					    && ls[-1] == '\n' && ls[-2] == '\n');
-					struct marker it;
 					if (preceded_by_blank && scan_marker(
-					    ls + spaces(ls, lb), lb, &it)) {
+					    ls + spaces(ls, lb), lb).width) {
 						/* last content is sub-list: lazy OK */
 						q = eol(line, e);
 						buf_add(&bf, line, q - line);
@@ -1966,19 +1975,17 @@ dolist(const char *b, const char *e, int n)
 				const char *lb = bf.s + bf.len - 2;
 				while (lb > bf.s && lb[-1] != '\n') lb--;
 				{
-					struct marker it;
 					const char *np = lb + spaces(lb, bf.s + bf.len);
-					if (scan_marker(np, bf.s + bf.len, &it))
+					if (scan_marker(np, bf.s + bf.len).width)
 						saw_blank = 0;
 				}
 			}
 			if (saw_blank || (line < e && isblankline(line, eol(line, e)))) {
 				const char *lp = skip_blanks(line, e);
 				if (lp < e) {
-					struct marker it;
 					const char *np = lp + spaces(lp, e);
 					if (spaces(lp, e) == marker_col
-					    && scan_marker(np, e, &it))
+					    && scan_marker(np, e).width)
 						loose = 1;
 				}
 				line = lp;
