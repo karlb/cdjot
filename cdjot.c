@@ -123,11 +123,17 @@ die(const char *msg)
 	exit(1);
 }
 
-/* out-of-line slow path, like obuf_grow's */
+/* Out-of-line slow path, like obuf_grow's. The first allocation is a
+ * whole BUFSIZ because these buffers collect a block's text: the macros
+ * this replaced grew in BUFSIZ chunks, so one malloc held almost any
+ * block, and doubling up from nothing reallocated a dozen times instead. */
 static void
 buf_grow(struct buf *b, int need)
 {
-	b->cap = (b->cap + need) * 2;
+	int nc = b->cap ? b->cap : BUFSIZ;
+
+	while (nc < b->len + need) nc *= 2;
+	b->cap = nc;
 	b->s = realloc(b->s, b->cap);
 	if (!b->s) die("malloc");
 }
@@ -1585,15 +1591,13 @@ scan_marker(const char *p, const char *e, struct marker *m)
 	const char *q, *s = p;
 	int num;
 
-	m->style = m->start = 0;
-	m->delim = m->mch = 0;
 	if (p >= e) return 0;
 
 	/* bullet */
 	if (*p == '-' || *p == '*' || *p == '+') {
 		if (p + 1 >= e || (p[1] != ' ' && p[1] != '\t' && p[1] != '\n'))
 			return 0;
-		m->style = 0; m->mch = *p; m->delim = *p;
+		m->style = 0; m->start = 0; m->mch = *p; m->delim = *p;
 		p++;
 		if (p < e && *p == ' ') p++;
 		return p - s;
