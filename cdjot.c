@@ -2091,6 +2091,12 @@ doparagraph(const char *b, const char *e, int n)
 		const char *no_close_after = p;
 
 		memset(&nb, 0, sizeof nb);
+		/* Only a `{` can be rewritten; the escape and verbatim cases
+		 * below exist to find the ones that count. Most paragraphs have
+		 * none, and copying them a byte at a time was the single largest
+		 * cost on prose. */
+		if (!memchr(b, '{', p - b))
+			s = p;
 		while (s < p) {
 			if (*s == '\\' && s + 1 < p) {
 				buf_addc(&nb, *s++);
