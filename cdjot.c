@@ -2281,8 +2281,10 @@ dolinebreak(const char *b, const char *e, int n)
 			oputs("<br>\n");
 			return p + 1 - b;
 		}
-		/* trailing backslash at end of paragraph content */
-		if (p >= e) {
+		/* trailing backslash at end of paragraph content; one
+		 * before a space and the end of an inner range, as in
+		 * [a\ ](u), is a non-breaking space */
+		if (b + 1 == e) {
 			oputs("<br>\n");
 			return p - b;
 		}

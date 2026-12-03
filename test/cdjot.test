@@ -678,3 +678,14 @@ c
 </li>
 </ul>
 ```
+
+A backslash before a space is a non-breaking space even at the end of
+link text or another inner range; only a backslash ending the paragraph
+is a hard break. Upstream candidate: upstream's `\ ` cases are all
+followed by more text.
+
+```
+[a\ ](u)
+.
+<p><a href="u">a&nbsp;</a></p>
+```
