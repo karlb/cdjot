@@ -1274,3 +1274,14 @@ definition's attributes only on a link with none of its own.
 .
 <p><a href="u" id="i" class="x">a</a></p>
 ```
+
+A block attribute line of several comments is a block attribute line,
+as one of a single comment is. Upstream candidate: attributes.test has
+a comment-only block of one comment.
+
+```
+{%a% %b%}
+x
+.
+<p>x</p>
+```

@@ -647,23 +647,6 @@ fail:
 	return 0;
 }
 
-/* Attribute content (between the braces) that is nothing but a `%..%`
- * comment. parse_attrs reports these as failures since they yield no
- * attrs, so callers that must consume them check here instead. */
-static int
-attrs_comment_only(const char *b, const char *e)
-{
-	const char *p = b;
-	while (p < e && (*p == ' ' || *p == '\t' || *p == '\n')) p++;
-	if (p >= e || *p != '%') return 0;
-	p++;
-	while (p < e && *p != '%') p++;
-	if (p >= e) return 0;
-	p++;
-	while (p < e && (*p == ' ' || *p == '\t' || *p == '\n')) p++;
-	return p >= e;
-}
-
 static void
 oputs_attr(const char *s)
 {
@@ -1335,13 +1318,10 @@ doattr(const char *b, const char *e, int n)
 	}
 	{
 		char *ta;
-		/* pure comment block — consume the line(s) */
-		if (attrs_comment_only(p + 1, q))
-			return -(eol(q, e) - b);
-		if (!parse_attrs(p + 1, q, &ta)) {
-			free(ta);
+		/* a block of comments only parses, to nothing */
+		parse_attrs(p + 1, q, &ta);
+		if (!ta)
 			return 0;
-		}
 		attr_merge(&pending_attrs, &cap_pattr, ta);
 		free(ta);
 	}
