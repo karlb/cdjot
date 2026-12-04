@@ -3060,6 +3060,7 @@ dolink(const char *b, const char *e, int n)
 		const char *label = ref;
 		int labellen = refend - ref;
 		struct buf lt;	/* an empty label is the text's text */
+		int blank;	/* the label normalizes away */
 		memset(&lt, 0, sizeof lt);
 		if (labellen == 0) {
 			label = text;
@@ -3072,6 +3073,7 @@ dolink(const char *b, const char *e, int n)
 		}
 		{
 			int ri = findref(label, labellen, 0, nrefs, &url, &urllen);
+			blank = isblankline(label, label + labellen);
 			free(lt.s);
 			if (ri) {
 				/* inline {attrs} after ] override the definition's */
@@ -3101,10 +3103,17 @@ dolink(const char *b, const char *e, int n)
 				return q + 1 - b;
 			}
 		}
-		/* no matching ref: render as link without href */
-		if (img) {
+		/* No matching ref: a link without href, and an image
+		 * without src -- or alt, which djot.js leaves out for a
+		 * label it looked up in vain. In text mode an image's
+		 * text counts either way. */
+		if (img && blank) {
 			img_alt(text, textend);
 			oputs("\">");
+		} else if (img) {
+			if (textmode)
+				process(text, textend, 0);
+			oputs("<img>");
 		} else {
 			oputs("<a>");
 			process(text, textend, 0);

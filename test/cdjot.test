@@ -1228,3 +1228,20 @@ alt text with emphasis only.
 .
 <p><img alt="a  s i" src="i"></p>
 ```
+
+An image whose reference has no definition gets neither src nor alt,
+as djot.js leaves alt out for a label it looked up in vain; one whose
+label is empty, so never looked up, keeps alt. Upstream candidate:
+links_and_images.test has no undefined image reference.
+
+```
+![a][]
+.
+<p><img></p>
+```
+
+```
+![{% c %}][]
+.
+<p><img alt=""></p>
+```
