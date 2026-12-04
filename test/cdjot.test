@@ -1261,3 +1261,16 @@ no undefined reference.
 .
 <p><img id="i"></p>
 ```
+
+A reference link takes each of its definition's attributes that it
+does not set itself. Upstream candidate: links_and_images.test has a
+definition's attributes only on a link with none of its own.
+
+```
+[a][r]{.x}
+
+{.y #i}
+[r]: u
+.
+<p><a href="u" id="i" class="x">a</a></p>
+```

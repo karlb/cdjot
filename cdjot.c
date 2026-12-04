@@ -3077,12 +3077,25 @@ dolink(const char *b, const char *e, int n)
 			free(lt.s);
 			if (ri) {
 				/* inline {attrs} after ] override the definition's */
-				char *inline_attr;
-				const char *rattr;
+				char *inline_attr, *rattr;
+				const char *k;
+				int rcap = 0;
 				const char *aend = scan_inline_attrs(q + 1, e,
 				    &inline_attr);
 				if (aend > q + 1) q = aend - 1;
-				rattr = (inline_attr && inline_attr[0]) ? inline_attr : refs[ri-1].attrs;
+				/* djot.js takes each of the definition's
+				 * attributes the link does not set, then the
+				 * link's own */
+				rattr = NULL;
+				pensure(&rattr, &rcap, 1);
+				rattr[0] = '\0';
+				for (k = refs[ri-1].attrs; k && *k; ) {
+					const char *v = k + strlen(k) + 1;
+					if (!attr_find(inline_attr, k))
+						attr_put(&rattr, &rcap, k, v, ATTR_SET);
+					k = v + strlen(v) + 1;
+				}
+				attr_merge(&rattr, &rcap, inline_attr);
 				if (img) {
 					img_alt(text, textend);
 					oputs("\" src=\"");
@@ -3100,6 +3113,7 @@ dolink(const char *b, const char *e, int n)
 					oputs("</a>");
 				}
 				free(inline_attr);
+				free(rattr);
 				return q + 1 - b;
 			}
 		}
