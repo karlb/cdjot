@@ -1311,8 +1311,9 @@ dodiv(const char *b, const char *e, int n)
 done:
 	buf_end(&bf);
 	{
-		int save = in_container;
+		int save = in_container, save_tight = tight;
 		in_container = 1;
+		tight = 0;	/* its paragraphs are not the list's */
 		/* merge div class name into pending_class */
 		if (cls < clsend) {
 			char *cbuf = malloc(clsend - cls + 1);
@@ -1330,6 +1331,7 @@ done:
 		process(bf.s, bf.s + bf.len, 1);
 		oputs("</div>\n");
 		in_container = save;
+		tight = save_tight;
 	}
 	free(bf.s);
 	return -(line - b);
@@ -1677,14 +1679,16 @@ doblockquote(const char *b, const char *e, int n)
 	}
 	buf_end(&bf);
 	{
-		int save = in_container;
+		int save = in_container, save_tight = tight;
 		in_container = 1;
+		tight = 0;	/* its paragraphs are not the list's */
 		oputs("<blockquote");
 		emit_pending();
 		oputs(">\n");
 		process(bf.s, bf.s + bf.len, 1);
 		oputs("</blockquote>\n");
 		in_container = save;
+		tight = save_tight;
 	}
 	free(bf.s);
 	return -(line - b);

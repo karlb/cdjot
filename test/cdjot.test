@@ -1449,3 +1449,40 @@ p
 </ul>
 <p><a href="u">r</a></p>
 ```
+
+A blockquote or div in a tight list item wraps its paragraphs: djot.js
+resets tightness inside both. Upstream candidates.
+
+```
+- > a
+- b
+.
+<ul>
+<li>
+<blockquote>
+<p>a</p>
+</blockquote>
+</li>
+<li>
+b
+</li>
+</ul>
+```
+
+```
+- a
+- ::: d
+  b
+  :::
+.
+<ul>
+<li>
+a
+</li>
+<li>
+<div class="d">
+<p>b</p>
+</div>
+</li>
+</ul>
+```
