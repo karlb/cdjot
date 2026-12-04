@@ -127,7 +127,9 @@ static const char *para_start;
  * as its text, and nothing leaves a trace in the converter's state. */
 static int textmode;
 
-struct id_entry { char *key; int count; };
+/* count: whether the id is taken; next: the suffix to try first when it
+ * is the base of an automatic one, as every one below is taken */
+struct id_entry { char *key; int count, next; };
 static struct id_entry *id_ht; /* heading ID hash table */
 static int id_ht_sz, id_ht_cnt;
 
@@ -656,12 +658,18 @@ oputs_attr(const char *s)
 /* Emit every attribute but skip, which may be NULL. Headings emit their
  * id separately: it goes on the enclosing <section>, or is prepended to
  * the tag when it was auto-generated. */
+static void id_take(const char *id);
+
 static void
 attr_emit_except(const char *a, const char *skip)
 {
 	const char *p = a;
 	while (p && *p) {
 		const char *v = p + strlen(p) + 1;
+		/* an explicit id is never renamed, but an automatic one
+		 * made later steers clear of it */
+		if (!textmode && !strcmp(p, "id"))
+			id_take(v);
 		if (!skip || strcmp(p, skip)) {
 			oputc(' ');
 			oputs(p);
@@ -850,16 +858,53 @@ id_intern(const char *s)
 		id_ht[i].key = strcpy(k, s);
 	}
 	id_ht[i].count = 0;
+	id_ht[i].next = 1;
 	id_ht_cnt++;
 	return i;
 }
 
-static void
-dedup_id(char *id, int sz)
+/* id_intern may move id_ht, so it runs before id_ht is read */
+static int
+id_taken(const char *id)
 {
-	int idx = id_intern(id);
-	if (id_ht[idx].count++ > 0)
-		snprintf(id, sz, "%s-%d", id_ht[idx].key, id_ht[idx].count - 1);
+	int i = id_intern(id);
+	return id_ht[i].count;
+}
+
+static void
+id_take(const char *id)
+{
+	int i = id_intern(id);
+	id_ht[i].count = 1;
+}
+
+/* An automatic identifier, as djot.js's getUniqueIdentifier makes one:
+ * id itself, or else the first of id-1, id-2, ... not yet taken; an
+ * empty one counts from s-1. */
+static void
+unique_id(char *id, int sz)
+{
+	char base[244];	/* with "-N", fits the 256 of an id */
+	size_t n;
+	int i, b;
+
+	if (id[0] && !id_taken(id)) {
+		id_take(id);
+		return;
+	}
+	n = id[0] ? strlen(id) : 1;
+	if (n > sizeof base - 1) n = sizeof base - 1;
+	memcpy(base, id[0] ? id : "s", n);
+	base[n] = '\0';
+	b = id_intern(base);
+	for (i = id_ht[b].next; ; i++) {
+		snprintf(id, sz, "%s-%d", base, i);
+		if (!id_taken(id))
+			break;
+	}
+	b = id_intern(base);	/* id_taken may have moved id_ht */
+	id_ht[b].next = i + 1;
+	id_take(id);
 }
 
 static void
@@ -1531,15 +1576,15 @@ doheading(const char *b, const char *e, int n)
 		const char *pid = attr_find(pending_attrs, "id");
 		if (pid && pid[0]) {
 			snprintf(hid, sizeof(hid) - 12, "%s", pid);
+			id_take(hid);
 		} else {
 			struct buf t;
 			memset(&t, 0, sizeof t);
 			inline_text(bf.s, bf.s + bf.len, &t);
-			if (!make_slug(t.s, t.len, hid, sizeof(hid) - 12))
-				snprintf(hid, sizeof(hid), "s-%d", nsections + 1);
+			make_slug(t.s, t.len, hid, sizeof(hid) - 12);
 			free(t.s);
+			unique_id(hid, sizeof(hid));
 		}
-		dedup_id(hid, sizeof(hid));
 
 		if (!in_container) {
 			close_sections(level);
@@ -2380,14 +2425,6 @@ doparagraph(const char *b, const char *e, int n)
 	if (!tight) {
 		oputs("<p");
 		if (has_pending()) {
-			const char *pid = attr_find(pending_attrs, "id");
-			if (pid && pid[0]) {
-				char idbuf[256];
-				snprintf(idbuf, sizeof(idbuf), "%s", pid);
-				dedup_id(idbuf, sizeof(idbuf));
-				attr_put(&pending_attrs, &cap_pattr,
-				    "id", idbuf, ATTR_SET);
-			}
 			attr_emit(pending_attrs);
 		}
 		clear_pending();

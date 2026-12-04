@@ -1304,3 +1304,51 @@ Upstream candidate: footnotes.test has no `!` before a reference.
 </ol>
 </section>
 ```
+
+An explicit identifier is never renamed, even when it repeats one; an
+automatic one takes the first of its slug, slug-1, slug-2, ... that no
+identifier so far has taken, explicit or not, and one with no text
+counts from s-1. Upstream candidate: headings.test does not repeat an
+explicit identifier or let a slug collide with a suffixed one.
+
+```
+# a
+
+{#a}
+b
+.
+<section id="a">
+<h1>a</h1>
+<p id="a">b</p>
+</section>
+```
+
+```
+# a-1
+
+# a
+
+# a
+.
+<section id="a-1">
+<h1>a-1</h1>
+</section>
+<section id="a">
+<h1>a</h1>
+</section>
+<section id="a-2">
+<h1>a</h1>
+</section>
+```
+
+```
+# a
+## :smile:
+.
+<section id="a">
+<h1>a</h1>
+<section id="s-1">
+<h2>:smile:</h2>
+</section>
+</section>
+```
