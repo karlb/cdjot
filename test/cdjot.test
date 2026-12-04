@@ -1352,3 +1352,14 @@ b
 </section>
 </section>
 ```
+
+The whitespace before a hard line break goes with it when the break
+ends the paragraph too. Upstream candidate: no upstream case ends a
+paragraph with a hard break after a space.
+
+```
+a \
+.
+<p>a<br>
+</p>
+```

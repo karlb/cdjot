@@ -3457,6 +3457,10 @@ doreplace(const char *b, const char *e, int n)
 		while (q < e && (*q == ' ' || *q == '\t')) q++;
 		if (q < e && *q == '\\') {
 			const char *r = q + 1;
+			if (r == e) {	/* a break ending the content */
+				oputs("<br>\n");
+				return r - b;
+			}
 			while (r < e && (*r == ' ' || *r == '\t')) r++;
 			if (r < e && (*r == '\n' || *r == '\r')) {
 				if (*r == '\r' && r + 1 < e && r[1] == '\n') r++;
