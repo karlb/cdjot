@@ -123,6 +123,10 @@ static int cap_pattr;
 /* where the inline content of the paragraph being processed begins */
 static const char *para_start;
 
+/* Rendering only for inline_text: each inline emits what djot.js counts
+ * as its text, and nothing leaves a trace in the converter's state. */
+static int textmode;
+
 struct id_entry { char *key; int count; };
 static struct id_entry *id_ht; /* heading ID hash table */
 static int id_ht_sz, id_ht_cnt;
@@ -370,18 +374,15 @@ skip_blanks(const char *p, const char *e)
 }
 
 /* Normalize a label for comparison: collapse whitespace runs to a single
- * space and trim leading/trailing whitespace. With dropemph, also drop _
- * and *, so a link reference matches a definition through its emphasis
- * markers; footnote labels are raw text and pass dropemph=0.
+ * space and trim leading/trailing whitespace.
  * Output buffer must hold at least `len` bytes; the result is never
  * longer than the input. Returns the number of bytes written. */
 static int
-normalize_label(const char *s, int len, char *out, int dropemph)
+normalize_label(const char *s, int len, char *out)
 {
 	int i, o = 0, last_was_ws = 1;
 	for (i = 0; i < len; i++) {
 		unsigned char c = (unsigned char)s[i];
-		if (dropemph && (c == '_' || c == '*')) continue;
 		if (isws(c)) {
 			if (!last_was_ws) {
 				out[o++] = ' ';
@@ -413,7 +414,7 @@ findref(const char *label, int len, int lo, int hi,
 		if (!heap) return 0;
 		buf = heap;
 	}
-	nlen = normalize_label(label, len, buf, 1);
+	nlen = normalize_label(label, len, buf);
 	for (i = lo; i < hi; i++)
 		if (refs[i].normlen == nlen
 		    && !memcmp(refs[i].norm, buf, nlen)) {
@@ -439,10 +440,6 @@ make_slug(const char *b, int len, char *out, int outsz)
 	int hi = 0, gap = 0;
 
 	for (s = b; s < se && hi < outsz - 1; s++) {
-		if (*s == '[' && s + 1 < se && s[1] == '^') {
-			while (s < se && *s != ']') s++;
-			continue;
-		}
 		if (isws(*s) || (*s && strchr("][~!@#$%^&*(){}`,.<>\\|=+/?", *s))) {
 			gap = hi > 0;
 			continue;
@@ -1429,34 +1426,90 @@ marker_skip(const char *p, const char *e)
 	return p < e && (*p == ' ' || *p == '\t') ? p + 1 : p;
 }
 
+/* Whether inline content holds nothing an inline parser would take, so
+ * that its text is its source. */
 static int
-doheading(const char *b, const char *e, int n)
+text_is_source(const char *b, const char *e)
+{
+	const char *p;
+
+	for (p = b; p < e; p++) {
+		switch (*p) {
+		case '-': case '.': case '!':
+			if (p + 1 < e && p[1] == (*p == '!' ? '[' : *p))
+				return 0;
+			break;
+		case '\\': case '`': case '$': case '_': case '*': case '~':
+		case '^': case '{': case '[': case '\'': case '"': case ':':
+			return 0;
+		}
+	}
+	return 1;
+}
+
+/* The text of inline content as djot.js's getStringContent gathers it:
+ * a text-mode render with the tags dropped and entities decoded. */
+static void
+inline_text(const char *b, const char *e, struct buf *out)
+{
+	static const char *const ent[] = { "&amp;", "&lt;", "&gt;", "&quot;" };
+	const char *p, *pe;
+	int o = olen, save = textmode, i, n;
+
+	if (text_is_source(b, e)) {
+		buf_add(out, b, e - b);
+		buf_end(out);
+		return;
+	}
+	textmode = 1;
+	process(b, e, 0);
+	textmode = save;
+	for (p = obuf + o, pe = obuf + olen; p < pe; p++) {
+		if (*p == '<') {	/* escaped text holds no `>` */
+			while (p < pe && *p != '>') p++;
+			continue;
+		}
+		for (i = 0; *p == '&' && i < 4; i++) {
+			n = strlen(ent[i]);
+			if (pe - p >= n && !memcmp(p, ent[i], n))
+				break;
+		}
+		if (*p == '&' && i < 4) {
+			buf_addc(out, "&<>\""[i]);
+			p += n - 1;
+		} else {
+			buf_addc(out, *p);
+		}
+	}
+	olen = o;
+	buf_end(out);
+}
+
+/* The heading at b: its level, and its content with each line's `#`
+ * prefix and indentation stripped, into bf. Returns the heading's end,
+ * or NULL when b opens none. */
+static const char *
+heading_scan(const char *b, const char *e, int *levelp, struct buf *bf)
 {
 	const char *p, *q, *content, *cend, *line;
-	int sp, level, hl;
-	struct buf bf;
+	int level, hl;
 
-	if (!n) return 0;
-	p = b;
-	sp = spaces(p, e);
-	p += sp;
+	p = b + spaces(b, e);
 	level = leadc(p, e, '#');
-	if (level < 1 || level > 6) return 0;
+	if (level < 1 || level > 6) return NULL;
 	p += level;
-	if (!marker_end(p, e)) return 0;
+	if (!marker_end(p, e)) return NULL;
 	content = p;
 	cend = trim_end(content, eol(p, e));
 
-	memset(&bf, 0, sizeof bf);
+	memset(bf, 0, sizeof *bf);
 	while (content < cend && (*content == ' ' || *content == '\t'
 	    || *content == '\n' || *content == '\r'))
 		content++;
-	buf_add(&bf, content, cend - content);
+	buf_add(bf, content, cend - content);
 	line = eol(b, e);
 	while (line < e && !isblankline(line, eol(line, e))) {
-		const char *lp = line;
-		int lsp = spaces(lp, e);
-		lp += lsp;
+		const char *lp = line + spaces(line, e);
 		hl = leadc(lp, e, '#');
 		if (hl >= 1 && hl <= 6 && hl != level && lp + hl < e
 		    && marker_end(lp + hl, e))
@@ -1471,24 +1524,40 @@ doheading(const char *b, const char *e, int n)
 		while (lp < e && (*lp == ' ' || *lp == '\t')) lp++;
 		q = trim_end(lp, eol(line, e));
 		if (q > lp) {
-			if (bf.len > 0) buf_addc(&bf, '\n');
-			buf_add(&bf, lp, q - lp);
+			if (bf->len > 0) buf_addc(bf, '\n');
+			buf_add(bf, lp, q - lp);
 		}
 		line = eol(line, e);
 	}
-	while (bf.len > 0 && isws(bf.s[bf.len-1]))
-		bf.len--;
-	buf_end(&bf);
+	while (bf->len > 0 && isws(bf->s[bf->len-1]))
+		bf->len--;
+	buf_end(bf);
+	*levelp = level;
+	return line;
+}
+
+static int
+doheading(const char *b, const char *e, int n)
+{
+	const char *line;
+	int level;
+	struct buf bf;
+
+	if (!n) return 0;
+	if (!(line = heading_scan(b, e, &level, &bf))) return 0;
 
 	{
 		char hid[256];
 		const char *pid = attr_find(pending_attrs, "id");
 		if (pid && pid[0]) {
 			snprintf(hid, sizeof(hid) - 12, "%s", pid);
-		} else if (bf.len > 0) {
-			make_slug(bf.s, bf.len, hid, sizeof(hid) - 12);
 		} else {
-			snprintf(hid, sizeof(hid), "s-%d", nsections + 1);
+			struct buf t;
+			memset(&t, 0, sizeof t);
+			inline_text(bf.s, bf.s + bf.len, &t);
+			if (!make_slug(t.s, t.len, hid, sizeof(hid) - 12))
+				snprintf(hid, sizeof(hid), "s-%d", nsections + 1);
+			free(t.s);
 		}
 		dedup_id(hid, sizeof(hid));
 
@@ -2391,7 +2460,7 @@ dolinebreak(const char *b, const char *e, int n)
 			return p - b;
 		}
 		if (b + 1 < e && b[1] == ' ') {
-			oputs("&nbsp;");
+			if (!textmode) oputs("&nbsp;");
 			sc.txt_at = olen;
 			return 2;
 		}
@@ -2415,6 +2484,10 @@ dolinebreak(const char *b, const char *e, int n)
 static void
 omath(int math, const char *code, int codelen)
 {
+	if (textmode) {
+		hprint(code, code + codelen);
+		return;
+	}
 	oprintf("<span class=\"math %s\">%s",
 	    math == 1 ? "inline" : "display",
 	    math == 1 ? "\\(" : "\\[");
@@ -2485,7 +2558,9 @@ docode(const char *b, const char *e, int n)
 		if (fe < e && *fe == '}') {
 			const char *fmt = after + 2;
 			int fmtlen = fe - fmt;
-			if (fmtlen == 4 && !memcmp(fmt, "html", 4)) {
+			if (textmode)	/* raw content is text, any format */
+				hprint(code, code + codelen);
+			else if (fmtlen == 4 && !memcmp(fmt, "html", 4)) {
 				/* raw html: output unescaped */
 				owrite(code, codelen);
 			}
@@ -2887,6 +2962,17 @@ emit_url(const char *b, const char *e)
 	}
 }
 
+/* An image's opening, up to its alt attribute's value. In text mode
+ * the description's text goes out first, as the tag will be dropped. */
+static void
+img_alt(const char *t, const char *te)
+{
+	if (textmode)
+		process(t, te, 0);
+	oputs("<img alt=\"");
+	altprint(t, te);
+}
+
 static int
 dolink(const char *b, const char *e, int n)
 {
@@ -2920,9 +3006,12 @@ dolink(const char *b, const char *e, int n)
 	if (!img && p + 1 < e && p[1] == '^') {
 		const char *fl = p + 2;
 		int ll = q - fl, fi, found = -1, first, num;
-		char *lcpy = malloc(ll + 1);
+		char *lcpy;
+		if (textmode)	/* no text, and no number taken */
+			return q + 1 - b;
+		lcpy = malloc(ll + 1);
 		if (!lcpy) die("malloc");
-		ll = normalize_label(fl, ll, lcpy, 0);
+		ll = normalize_label(fl, ll, lcpy);
 		for (fi = 0; fi < nfootnotes; fi++) {
 			if (footnotes[fi].labellen == ll
 			    && !memcmp(footnotes[fi].label, lcpy, ll)) {
@@ -2978,8 +3067,7 @@ dolink(const char *b, const char *e, int n)
 			char *sa;
 			const char *aend = scan_inline_attrs(q + 1, e, &sa);
 			if (img) {
-				oputs("<img alt=\"");
-				altprint(text, textend);
+				img_alt(text, textend);
 				oputs("\" src=\"");
 				emit_url(dest, destend);
 				oputc('"');
@@ -3007,9 +3095,20 @@ dolink(const char *b, const char *e, int n)
 		const char *refend = q;
 		const char *label = ref;
 		int labellen = refend - ref;
-		if (labellen == 0) { label = text; labellen = textend - text; }
+		struct buf lt;	/* an empty label is the text's text */
+		memset(&lt, 0, sizeof lt);
+		if (labellen == 0) {
+			label = text;
+			labellen = textend - text;
+			if (!text_is_source(text, textend)) {
+				inline_text(text, textend, &lt);
+				label = lt.s;
+				labellen = lt.len;
+			}
+		}
 		{
 			int ri = findref(label, labellen, 0, nrefs, &url, &urllen);
+			free(lt.s);
 			if (ri) {
 				/* inline {attrs} after ] override the definition's */
 				char *inline_attr;
@@ -3019,8 +3118,7 @@ dolink(const char *b, const char *e, int n)
 				if (aend > q + 1) q = aend - 1;
 				rattr = (inline_attr && inline_attr[0]) ? inline_attr : refs[ri-1].attrs;
 				if (img) {
-					oputs("<img alt=\"");
-					altprint(text, textend);
+					img_alt(text, textend);
 					oputs("\" src=\"");
 					emit_url(url, url + urllen);
 					oputc('"');
@@ -3041,8 +3139,7 @@ dolink(const char *b, const char *e, int n)
 		}
 		/* no matching ref: render as link without href */
 		if (img) {
-			oputs("<img alt=\"");
-			altprint(text, textend);
+			img_alt(text, textend);
 			oputs("\">");
 		} else {
 			oputs("<a>");
@@ -3132,6 +3229,8 @@ doquote(const char *b, const char *e, int n)
 	lq = ci ? "\xe2\x80\x98" : "\xe2\x80\x9c";
 	rq = ci ? "\xe2\x80\x99" : "\xe2\x80\x9d";
 	dflt = ci ? rq : lq;
+	if (textmode)	/* a pair has no text, a lone quote its own */
+		lq = rq = dflt = ci ? "'" : "\"";
 
 	before = (d > sc.base) ? d[-1] : 0;
 	after = (d + 1 < e) ? d[1] : 0;
@@ -3197,9 +3296,9 @@ doquote(const char *b, const char *e, int n)
 		if (is_closer) sawclose = 1;
 		if (is_closer && inner_openers > 0) { inner_openers--; continue; }
 		if (is_closer) {
-			oputs(lq);
+			if (!textmode) oputs(lq);
 			process(start, p, 0);
-			oputs(rq);
+			if (!textmode) oputs(rq);
 			return (p + 1 + (explicit_close ? 1 : 0)) - b;
 		}
 		if (is_opener) { inner_openers++; last_push = p; }
@@ -3307,14 +3406,28 @@ doreplace(const char *b, const char *e, int n)
 		else if (run % 3 == 1) { en = 2; em = (run - 4) / 3; }
 		else if (run % 2 == 0) { en = run / 2; }
 		else                   { en = 1; em = (run - 2) / 3; }
+		if (textmode) {
+			owrite(b, run);
+			return run;
+		}
 		while (em-- > 0) oputs("\xe2\x80\x94");
 		while (en-- > 0) oputs("\xe2\x80\x93");
 		return run;
 	}
 
 	if (e - b >= 3 && !strncmp(b, "...", 3)) {
-		oputs("\xe2\x80\xa6");
+		oputs(textmode ? "..." : "\xe2\x80\xa6");
 		return 3;
+	}
+
+	/* a symbol, :name:, renders as written but has no text */
+	if (textmode && *b == ':') {
+		const char *q = b + 1;
+		while (q < e && (isalnum((unsigned char)*q) || *q == '_'
+		    || *q == '+' || *q == '-'))
+			q++;
+		if (q > b + 1 && q < e && *q == ':')
+			return q + 1 - b;
 	}
 
 
@@ -3443,6 +3556,10 @@ process(const char *b, const char *e, int newblock)
 			case '"':
 				affected = doquote(p, e, 0);
 				break;
+			case ':':	/* a symbol, which has no text */
+				if (textmode)
+					affected = doreplace(p, e, 0);
+				break;
 			case '-':
 			case '.':
 			case ' ':
@@ -3492,7 +3609,7 @@ prescan(const char *b, const char *e)
 	const char *p, *line, *label;
 	int labellen, sp;
 	/* deferred heading refs: added only if no explicit ref exists */
-	struct hdef { const char *content; int len; const char *line; };
+	struct hdef { struct buf raw; const char *line; };
 	struct hdef *hdefs = NULL;
 	int nhdefs = 0, cap_hdefs = 0;
 
@@ -3541,7 +3658,7 @@ prescan(const char *b, const char *e)
 				if (ll > 0) {
 					char *lcpy = malloc(ll);
 					if (!lcpy) die("malloc");
-					ll = normalize_label(fl, ll, lcpy, 0);
+					ll = normalize_label(fl, ll, lcpy);
 					GROWA(footnotes, nfootnotes, cap_fn);
 					footnotes[nfootnotes].label = lcpy;
 					footnotes[nfootnotes].labellen = ll;
@@ -3606,7 +3723,7 @@ prescan(const char *b, const char *e)
 						char *nbuf = malloc(labellen);
 						if (!nbuf) die("malloc");
 						refs[nrefs].normlen =
-						    normalize_label(label, labellen, nbuf, 1);
+						    normalize_label(label, labellen, nbuf);
 						refs[nrefs].norm = nbuf;
 						refs[nrefs].url = u;
 						refs[nrefs].urllen = urlbuf.len;
@@ -3627,21 +3744,21 @@ prescan(const char *b, const char *e)
 
 		/* heading: defer auto-reference until after all explicit refs */
 		{
-			p = line + sp;
-			int lvl = leadc(p, e, '#');
-			if (lvl >= 1 && lvl <= 6 && p + lvl < e
-			    && marker_end(p + lvl, e)) {
-				const char *content = p + lvl;
-				while (content < e && (*content == ' ' || *content == '\t'))
-					content++;
-				const char *cend = trim_end(content, eol(line, e));
-				if (cend > content) {
+			struct buf hb;
+			int lvl;
+			const char *hend = line + sp < e && line[sp] == '#'
+			    ? heading_scan(line, e, &lvl, &hb) : NULL;
+			if (hend) {
+				if (hb.len > 0) {
 					GROWA(hdefs, nhdefs, cap_hdefs);
-					hdefs[nhdefs].content = content;
-					hdefs[nhdefs].len = cend - content;
+					hdefs[nhdefs].raw = hb;
 					hdefs[nhdefs].line = line;
 					nhdefs++;
+				} else {
+					free(hb.s);
 				}
+				line = hend;
+				continue;
 			}
 		}
 
@@ -3653,9 +3770,17 @@ prescan(const char *b, const char *e)
 		int hi;
 		int href_start = nrefs;
 		for (hi = 0; hi < nhdefs; hi++) {
-			if (findref(hdefs[hi].content, hdefs[hi].len,
-			    href_start, nrefs, NULL, NULL))
+			/* djot.js labels the reference, and slugs the id,
+			 * with the heading's text, not its source */
+			struct buf t;
+			memset(&t, 0, sizeof t);
+			inline_text(hdefs[hi].raw.s,
+			    hdefs[hi].raw.s + hdefs[hi].raw.len, &t);
+			free(hdefs[hi].raw.s);
+			if (findref(t.s, t.len, href_start, nrefs, NULL, NULL)) {
+				free(t.s);
 				continue;
+			}
 			char *hattrs = NULL;
 			const char *custom_id;
 			prev_line_attrs(hdefs[hi].line, b, &hattrs);
@@ -3668,10 +3793,9 @@ prescan(const char *b, const char *e)
 				memcpy(idbuf, custom_id, idn);
 				idbuf[idn] = '\0';
 			} else {
-				idn = make_slug(hdefs[hi].content, hdefs[hi].len,
-				    idbuf, sizeof(idbuf));
+				idn = make_slug(t.s, t.len, idbuf, sizeof(idbuf));
 			}
-			{
+			if (idn) {
 				int ulen = idn + 1;
 				char *u = malloc(ulen + 1);
 				if (u) {
@@ -3679,10 +3803,10 @@ prescan(const char *b, const char *e)
 					memcpy(u + 1, idbuf, idn);
 					u[ulen] = '\0';
 					GROWA(refs, nrefs, cap_refs);
-					char *nbuf = malloc(hdefs[hi].len);
+					char *nbuf = malloc(t.len + 1);
 					if (!nbuf) die("malloc");
 					refs[nrefs].normlen = normalize_label(
-					    hdefs[hi].content, hdefs[hi].len, nbuf, 1);
+					    t.s, t.len, nbuf);
 					refs[nrefs].norm = nbuf;
 					refs[nrefs].url = u;
 					refs[nrefs].urllen = ulen;
@@ -3693,6 +3817,7 @@ prescan(const char *b, const char *e)
 				}
 			}
 			free(hattrs);
+			free(t.s);
 		}
 	}
 	free(hdefs);

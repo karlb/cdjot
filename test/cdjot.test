@@ -1139,3 +1139,70 @@ is escaped. Upstream candidate: headings.test only slugs ASCII words.
 </li>
 </ul>
 ```
+
+A heading's identifier and implicit reference label, and the label of
+a `[text][]` reference, come from the text of the inline content, as
+djot.js's getStringContent gathers it, not from its source: markup
+goes, a link keeps its text, a symbol and a smart quote pair have none,
+verbatim, math and raw content keep theirs, and a heading's every
+line counts. Upstream candidate: headings.test has only plain-text and
+footnote-reference headings.
+
+```
+# a _b_
+
+[a b][]
+.
+<section id="a-b">
+<h1>a <em>b</em></h1>
+<p><a href="#a-b">a b</a></p>
+</section>
+```
+
+```
+# a
+b
+
+[a b][]
+.
+<section id="a-b">
+<h1>a
+b</h1>
+<p><a href="#a-b">a b</a></p>
+</section>
+```
+
+```
+# [l](u) x:smile:y
+.
+<section id="l-xy">
+<h1><a href="u">l</a> x:smile:y</h1>
+</section>
+```
+
+```
+[a_b]: u
+
+[ab][]
+.
+<p><a>ab</a></p>
+```
+
+```
+## "q" \*
+
+[q][]
+.
+<section id="q">
+<h2>“q” *</h2>
+<p><a>q</a></p>
+</section>
+```
+
+```
+# `<b>`{=html} $`m`
+.
+<section id="b-m">
+<h1><b> <span class="math inline">\(m\)</span></h1>
+</section>
+```
