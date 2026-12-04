@@ -854,3 +854,46 @@ para
 .b}
 para</p>
 ```
+
+A caption may follow the table directly or after any number of blank
+lines, and needs a space or tab after `^`. Upstream candidate:
+tables.test has only a caption after one blank line.
+
+```
+| a |
+^ c
+.
+<table>
+<caption>c</caption>
+<tr>
+<td>a</td>
+</tr>
+</table>
+```
+
+```
+| a |
+
+
+^ c
+.
+<table>
+<caption>c</caption>
+<tr>
+<td>a</td>
+</tr>
+</table>
+```
+
+```
+| a |
+
+^c
+.
+<table>
+<tr>
+<td>a</td>
+</tr>
+</table>
+<p>^c</p>
+```

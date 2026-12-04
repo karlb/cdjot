@@ -980,27 +980,30 @@ dotable(const char *b, const char *e, int n)
 
 	oputs("<table>\n");
 
-	/* scan ahead for caption (blank line then ^ after table rows) */
+	/* scan ahead for a caption: `^` and a space or tab, after the rows
+	 * or after blank lines following them. An empty one is dropped. */
 	{
-		const char *tl = b;
+		const char *tl = b, *cl;
 		while (tl < e && is_row(tl, eol(tl, e)))
 			tl = eol(tl, e);
 		cap = rows_end = tl;
-		if (cap < e && isblankline(cap, eol(cap, e))) {
-			const char *cl = eol(cap, e);
-			if (cl < e && *cl == '^') {
-				cl++;
-				if (cl < e && *cl == ' ') cl++;
-				const char *capstart = cl;
-				const char *capend = eol(cl, e);
-				while (capend < e && !isblankline(capend, eol(capend, e)))
-					capend = eol(capend, e);
-				const char *ce = trim_end(capstart, capend);
+		for (cl = tl; cl < e && isblankline(cl, eol(cl, e)); cl = eol(cl, e))
+			;
+		while (cl < e && *cl == ' ') cl++;
+		if (cl + 1 < e && *cl == '^' && (cl[1] == ' ' || cl[1] == '\t')) {
+			const char *capstart = cl + 1, *capend, *ce;
+			while (capstart < e && (*capstart == ' ' || *capstart == '\t'))
+				capstart++;
+			capend = eol(capstart, e);
+			while (capend < e && !isblankline(capend, eol(capend, e)))
+				capend = eol(capend, e);
+			ce = trim_end(capstart, capend);
+			if (ce > capstart) {
 				oputs("<caption>");
 				process(capstart, ce, 0);
 				oputs("</caption>\n");
-				cap = capend; /* remember where caption ends */
 			}
+			cap = capend;
 		}
 	}
 
