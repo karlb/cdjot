@@ -982,3 +982,25 @@ z
 </blockquote>
 </section>
 ```
+
+Indentation does not stop a block from starting: djot has no indented
+code, and syntax.md makes indentation significant only for nesting.
+Upstream candidate: no upstream case indents a block start by four.
+
+```
+    - x
+.
+<ul>
+<li>
+x
+</li>
+</ul>
+```
+
+```
+     > q
+.
+<blockquote>
+<p>q</p>
+</blockquote>
+```

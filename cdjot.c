@@ -1219,7 +1219,6 @@ dodiv(const char *b, const char *e, int n)
 	if (!n) return 0;
 	p = b;
 	sp = spaces(p, e);
-	if (sp > 3) return 0;
 	p += sp;
 	if (p >= e || *p != ':') return 0;
 	flen = leadc(p, e, ':');
@@ -1416,7 +1415,6 @@ doheading(const char *b, const char *e, int n)
 	if (!n) return 0;
 	p = b;
 	sp = spaces(p, e);
-	if (sp > 3) return 0;
 	p += sp;
 	level = leadc(p, e, '#');
 	if (level < 1 || level > 6) return 0;
@@ -1507,7 +1505,6 @@ doblockquote(const char *b, const char *e, int n)
 	if (!n) return 0;
 	p = b;
 	sp = spaces(p, e);
-	if (sp > 3) return 0;
 	p += sp;
 	if (p >= e || *p != '>') return 0;
 	p++;
@@ -1567,7 +1564,6 @@ docodefence(const char *b, const char *e, int n)
 	if (!n) return 0;
 	p = b;
 	sp = spaces(p, e);
-	if (sp > 3) return 0;
 	indent = sp;
 	p += sp;
 	fch = *p;
@@ -1630,7 +1626,6 @@ dothematicbreak(const char *b, const char *e, int n)
 	if (!n) return 0;
 	p = b;
 	sp = spaces(p, e);
-	if (sp > 3) return 0;
 	p += sp;
 	if (p >= e || (*p != '*' && *p != '-')) return 0;
 	count = 0;
@@ -2016,7 +2011,6 @@ dolist(const char *b, const char *e, int n)
 	if (!n) return 0;
 	p = b;
 	sp = spaces(p, e);
-	if (sp > 3) return 0;
 	p += sp;
 
 	mk = p;
