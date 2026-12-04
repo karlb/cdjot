@@ -133,6 +133,17 @@ static const char *para_start;
  * as its text, and nothing leaves a trace in the converter's state. */
 static int textmode;
 
+/* Whether a list is loose, worked out as djot.js does: a blank line
+ * among an item's own blocks sets blank, and the next such block that
+ * is not a list makes the list loose. process() takes cur_ls when a
+ * list hands it an item, so blocks in nested containers do not count.
+ * In a dry run only the block structure is walked: no inline content,
+ * no ids taken, and the output is thrown away. */
+struct lstate { int blank, loose; };
+static struct lstate *cur_ls;
+static int dryrun;
+static int div_closed;	/* the last div met its closing fence */
+
 /* count: whether the id is taken; next: the suffix to try first when it
  * is the base of an automatic one, as every one below is taken */
 struct id_entry { char *key; int count, next; };
@@ -1259,6 +1270,7 @@ dodiv(const char *b, const char *e, int n)
 	struct buf bf;
 
 	if (!n) return 0;
+	div_closed = 0;
 	p = b;
 	sp = spaces(p, e);
 	p += sp;
@@ -1298,6 +1310,7 @@ dodiv(const char *b, const char *e, int n)
 			int cl = leadc(q, e, ':');
 			if (cl >= flen && isblankline(q + cl, eol(line, e))) {
 				line = eol(line, e);
+				div_closed = 1;
 				goto done;
 			}
 		}
@@ -1591,6 +1604,11 @@ doheading(const char *b, const char *e, int n)
 
 	if (!n) return 0;
 	if (!(line = heading_scan(b, e, &level, &bf))) return 0;
+	if (dryrun) {
+		clear_pending();
+		free(bf.s);
+		return -(line - b);
+	}
 
 	{
 		char hid[256];
@@ -1989,31 +2007,6 @@ opens_block(const char *p, const char *e)
 	return scan_marker(p, e).width != 0;
 }
 
-/* Whether item content has a blank line between two blocks, which
- * makes the list loose. Blank lines before the first block (after an
- * empty marker line) do not count, nor do ones on either side of a
- * sub-list: djot.js gives those to the sub-list's items. */
-static int
-item_has_inner_blank(const char *buf, int len)
-{
-	const char *be = buf + len, *p, *block;
-
-	p = block = skip_blanks(buf, be);
-	while (p < be) {
-		const char *le = eol(p, be);
-		if (!isblankline(p, le)) {
-			p = le;
-			continue;
-		}
-		p = skip_blanks(le, be);
-		if (p < be && !scan_marker(p + spaces(p, be), be).width
-		    && !scan_marker(block + spaces(block, be), be).width)
-			return 1;
-		block = p;
-	}
-	return 0;
-}
-
 /* Whether a line continues the open paragraph or heading: it reaches
  * the paragraph's quote depth and indentation, or it opens no block. A
  * heading also ends at a block opener other than its own `#`s. */
@@ -2152,7 +2145,8 @@ dolist(const char *b, const char *e, int n)
 	    " type=\"i\"", " type=\"I\"" };
 	const char *p, *q, *line;
 	struct buf bf;
-	int sp, indent, loose, had_blank, open_at = 0;
+	int sp, indent, loose, open_at = 0, nit, capit, i, any_blank = 0;
+	struct buf *items;	/* the items' content, markers stripped */
 	struct marker lm;	/* the marker this list is built from */
 	struct lazy lz;		/* whether an item can take a lazy line */
 	int styles;		/* lm's styles every item so far shares */
@@ -2197,67 +2191,15 @@ dolist(const char *b, const char *e, int n)
 		oputs(">\n");
 	}
 
-	/* pre-scan: check if list is loose (has blank lines between
-	 * same-level items). Must be done before emitting any items
-	 * so ALL items get <p> wrapping when loose.
-	 * Note: item_has_inner_blank() in the main loop also sets loose
-	 * for blanks within an item, which doesn't need pre-scanning
-	 * since it affects the item itself and all following items. */
-	loose = 0;
-	{
-		const char *scan = b;
-		int pstyles = styles;
-		int prev_blank = 0;	/* the line before was blank */
-		int bare = 0;		/* it was an item's bare marker */
-		int in_sub = 0;		/* in a sub-list since the last item */
-		while (scan < e && !loose) {
-			const char *le = eol(scan, e);
-			int lsp = spaces(scan, e);
-			struct marker it;
-
-			if (isblankline(scan, le)) {
-				prev_blank = 1;
-				bare = 0;
-				scan = le;
-				continue;
-			}
-			it = scan_marker(scan + lsp, e);
-			if (lsp <= sp) {
-				if (!it.width) {
-					/* lazy text, or the end */
-					if (prev_blank || opens_block(scan, e))
-						break;
-				} else {
-					if (it.delim != lm.delim
-					    || !(it.styles & pstyles))
-						break;
-					pstyles &= it.styles;
-					/* a blank between items, unless
-					 * a sub-list ended there */
-					if (prev_blank && !in_sub)
-						loose = 1;
-					in_sub = 0;
-					bare = isblankline(scan + lsp
-					    + it.width, le);
-					prev_blank = 0;
-					scan = le;
-					continue;
-				}
-			} else if (it.width && (prev_blank || bare)) {
-				in_sub = 1;	/* a sub-list starts */
-			} else if (prev_blank && !in_sub) {
-				loose = 1;	/* a blank inside an item */
-			}
-			prev_blank = bare = 0;
-			scan = le;
-		}
-	}
-	had_blank = 0;
+	/* Collect the items first: whether the list is loose decides how
+	 * every item renders, the ones before the deciding blank too. */
+	nit = capit = 0;
+	items = NULL;
 	line = b;
 	{
 	int marker_col = sp;
 	while (line < e) {
-		int item_sp, item_mw;
+		int item_sp, item_mw, had_blank = 0;
 
 		/* verify this line starts with the same marker type */
 		item_sp = spaces(line, e);
@@ -2326,103 +2268,73 @@ dolist(const char *b, const char *e, int n)
 			}
 			line = q;
 		}
-
-		/* blank between items (not after sub-list) → loose */
-		{
-			int saw_blank = (bf.len >= 2 && bf.s[bf.len-1] == '\n'
-			    && bf.s[bf.len-2] == '\n');
-			if (saw_blank) {
-				/* check line before trailing blank: if it's a sub-list marker,
-				 * the blank is within sub-content, not between items */
-				const char *lb = bf.s + bf.len - 2;
-				while (lb > bf.s && lb[-1] != '\n') lb--;
-				{
-					const char *np = lb + spaces(lb, bf.s + bf.len);
-					if (scan_marker(np, bf.s + bf.len).width)
-						saw_blank = 0;
-				}
-			}
-			if (saw_blank || (line < e && isblankline(line, eol(line, e)))) {
-				const char *lp = skip_blanks(line, e);
-				if (lp < e) {
-					struct marker it = scan_marker(
-					    lp + spaces(lp, e), e);
-					/* only a sibling: another marker
-					 * starts another list */
-					if (spaces(lp, e) <= marker_col
-					    && it.width && it.delim == lm.delim
-					    && (it.styles & styles))
-						loose = 1;
-				}
-				line = lp;
-			}
-		}
-
-		while (bf.len > 0 && bf.s[bf.len-1] == '\n') bf.len--;
 		buf_end(&bf);
+		/* a closed div counts as a blank line too, see process() */
+		any_blank |= had_blank || strstr(bf.s, ":::");
+		GROWA(items, nit, capit);
+		items[nit++] = bf;
+	}
+	}
 
-		{
-			int save_tight = tight;
-			int save_cont = in_container;
-			in_container = 1;
-			oputs("<li>\n");
-			/* task list checkbox */
-			if (is_task && bf.len >= 3 && bf.s[0] == '['
-			    && (bf.s[1] == ' ' || bf.s[1] == 'x')
-			    && bf.s[2] == ']') {
-				int checked = (bf.s[1] == 'x');
-				oprintf("<input disabled=\"\" type=\"checkbox\"%s/>\n",
-				    checked ? " checked=\"\"" : "");
-				/* skip [ ] or [x] and trailing space */
-				{
-					int skip = 3;
-					if (skip < bf.len && bf.s[skip] == ' ') skip++;
-					memmove(bf.s, bf.s + skip, bf.len - skip + 1);
-					bf.len -= skip;
-				}
-			}
-			/* check if item has blank between text blocks → loose */
-			if (!loose && item_has_inner_blank(bf.s, bf.len))
-				loose = 1;
-			if (!loose) tight = 1;
-			/* find first blank line to split inline vs block content */
-			{
-				const char *bp = bf.s, *be = bf.s + bf.len;
-				const char *split = NULL;
-				const char *sp2;
-				for (sp2 = bp; sp2 < be; ) {
-					const char *le = eol(sp2, be);
-					if (isblankline(sp2, le)) {
-						split = sp2;
-						break;
-					}
-					sp2 = le;
-				}
-				if (split && !loose) {
-					const char *pe = trim_end(bp, split);
-					while (bp < pe && (*bp == ' ' || *bp == '\t'))
-						bp++;
-					if (bp < pe) {
-						para_start = bp;
-						process(bp, pe, 0);
-						para_start = NULL;
-						oputc('\n');
-					}
-					/* post-blank: block */
-					process(split, be, 1);
-				} else {
-					process(bf.s, bf.s + bf.len, 1);
-				}
-			}
-			tight = save_tight;
-			in_container = save_cont;
+	/* djot.js makes a list loose where, after a blank line among
+	 * its items' own blocks, another such block starts that is not
+	 * a list. A dry run of the items' block structure finds that:
+	 * blank lines inside a nested container are the container's. */
+	loose = 0;
+	if (any_blank && !dryrun) {
+		struct lstate ls = { 0, 0 };
+		int o = olen, save_text = textmode;
+
+		dryrun = textmode = 1;
+		for (i = 0; i < nit && !ls.loose; i++) {
+			const char *s = items[i].s, *se = s + items[i].len;
+
+			/* an empty marker line is no blank line */
+			if (isblankline(s, eol(s, se)))
+				s = eol(s, se);
+			cur_ls = &ls;
+			process(s, se, 1);
 		}
-		oputs("</li>\n");
-		free(bf.s);
-		had_blank = 0;
-	}
+		cur_ls = NULL;
+		dryrun = 0;
+		textmode = save_text;
+		clear_pending();
+		olen = o;
+		loose = ls.loose;
 	}
 
+	for (i = 0; i < nit; i++) {
+		int save_tight = tight;
+		int save_cont = in_container;
+
+		bf = items[i];
+		while (bf.len > 0 && bf.s[bf.len-1] == '\n') bf.len--;
+		in_container = 1;
+		oputs("<li>\n");
+		/* task list checkbox */
+		if (is_task && bf.len >= 3 && bf.s[0] == '['
+		    && (bf.s[1] == ' ' || bf.s[1] == 'x')
+		    && bf.s[2] == ']') {
+			int checked = (bf.s[1] == 'x');
+			oprintf("<input disabled=\"\" type=\"checkbox\"%s/>\n",
+			    checked ? " checked=\"\"" : "");
+			/* skip [ ] or [x] and the space after */
+			{
+				int skip = 3;
+				if (skip < bf.len && bf.s[skip] == ' ') skip++;
+				memmove(bf.s, bf.s + skip, bf.len - skip);
+				bf.len -= skip;
+			}
+		}
+		tight = !loose;
+		if (!dryrun)
+			process(bf.s, bf.s + bf.len, 1);
+		tight = save_tight;
+		in_container = save_cont;
+		oputs("</li>\n");
+		free(items[i].s);
+	}
+	free(items);
 	if (lm.mch) {
 		oputs("</ul>\n");
 	} else {
@@ -3528,10 +3440,15 @@ static void
 process(const char *b, const char *e, int newblock)
 {
 	const char *p;
-	struct scan save = sc;
-	int affected, o0;
+	struct scan save;
+	int affected, o0, islist;
 	int allow_block = newblock;
+	struct lstate *ls = cur_ls;
 
+	cur_ls = NULL;
+	if (dryrun && !newblock)
+		return;
+	save = sc;
 	memset(&sc, 0, sizeof sc);
 	sc.base = b;
 	sc.txt_at = olen;
@@ -3544,12 +3461,14 @@ process(const char *b, const char *e, int newblock)
 				had_blank = 1;
 				p = le;
 			}
+			if (had_blank && ls)
+				ls->blank = 1;
 			if (p >= e) break;	/* trailing blank lines only */
 			if (had_blank && has_pending())
 				clear_pending();
 		}
 
-		affected = 0;
+		affected = islist = 0;
 		o0 = olen;
 		if (newblock) {
 			/* dispatch block parsers by first non-space byte */
@@ -3565,29 +3484,40 @@ process(const char *b, const char *e, int newblock)
 				case '~': affected = docodefence(p, e, 1); break;
 				case ':':
 					if (!(affected = dodiv(p, e, 1)))
-						affected = dodeflist(p, e, 1);
+						islist = !!(affected
+						    = dodeflist(p, e, 1));
 					break;
 				case '*':
 				case '-':
 					if (!(affected = dothematicbreak(p, e, 1)))
-						affected = dolist(p, e, 1);
+						islist = !!(affected
+						    = dolist(p, e, 1));
 					break;
 				case '+':
 				case '(':
 				case '0': case '1': case '2': case '3': case '4':
 				case '5': case '6': case '7': case '8': case '9':
-					affected = dolist(p, e, 1);
+					islist = !!(affected = dolist(p, e, 1));
 					break;
 				case '|': affected = dotable(p, e, 1); break;
 				default:
 					if ((*q >= 'a' && *q <= 'z')
 					    || (*q >= 'A' && *q <= 'Z'))
-						affected = dolist(p, e, 1);
+						islist = !!(affected
+						    = dolist(p, e, 1));
 					break;
 				}
 			}
 			if (!affected)
 				affected = doparagraph(p, e, 1);
+			if (ls && ls->blank) {
+				ls->loose |= !islist;
+				ls->blank = 0;
+			}
+			/* djot.js reads the newline after a div's closing
+			 * fence as a blank line too */
+			if (ls && *q == ':' && div_closed && !islist)
+				ls->blank = 1;
 		} else {
 			/* dispatch inline parsers by first byte */
 			switch ((unsigned char)*p) {

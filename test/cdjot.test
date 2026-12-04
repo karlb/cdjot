@@ -1486,3 +1486,79 @@ a
 </li>
 </ul>
 ```
+
+A list is loose where a blank line among an item's own blocks is
+followed by another block that is not a list, as djot.js decides it.
+An empty item after the blank adds no block, a sub-list after it does
+not count, and a closed div counts as a blank line (djot.js reads the
+newline after its fence as one). The last case guards the empty marker
+line, which is no blank line. Upstream candidates.
+
+```
+- a
+
+-
+.
+<ul>
+<li>
+a
+</li>
+<li>
+</li>
+</ul>
+```
+
+```
+- a
+
+- - b
+.
+<ul>
+<li>
+a
+</li>
+<li>
+<ul>
+<li>
+b
+</li>
+</ul>
+</li>
+</ul>
+```
+
+```
+- ::: d
+  a
+  :::
+- b
+.
+<ul>
+<li>
+<div class="d">
+<p>a</p>
+</div>
+</li>
+<li>
+<p>b</p>
+</li>
+</ul>
+```
+
+```
+-
+  a
+
+  - b
+.
+<ul>
+<li>
+a
+<ul>
+<li>
+b
+</li>
+</ul>
+</li>
+</ul>
+```
