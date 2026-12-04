@@ -38,7 +38,13 @@ static int docodefence(const char *b, const char *e, int n);
 static int dothematicbreak(const char *b, const char *e, int n);
 static int dolist(const char *b, const char *e, int n);
 static int opens_block(const char *p, const char *e);
-struct lazy { int st, level, nq, col; char fch; int flen; long done; };
+/* lazy_line's state. start: where the line last fed opens a block past
+ * its container openers, or NULL when it opens none; fn: the footnote
+ * definition among those openers, if any. */
+struct lazy {
+	int st, level, nq, col; char fch; int flen; long done;
+	const char *start, *fn;
+};
 static void lazy_line(struct lazy *z, const char *p, const char *le);
 static int doparagraph(const char *b, const char *e, int n);
 static int doinlineattr(const char *b, const char *e);
@@ -2031,6 +2037,22 @@ lazy_cont(const struct lazy *z, const char *p, const char *le)
 	return !opens_block(p, le);
 }
 
+/* Whether a list marker could start at p: scan_marker's cheap
+ * precondition, as most lines start with a word that ends in neither
+ * `.` nor `)`. */
+static int
+may_mark(const char *p, const char *le)
+{
+	const char *q;
+
+	switch (*p) {
+	case '-': case '*': case '+': case '(': case ':':
+		return 1;
+	}
+	for (q = p; q < le && isalnum((unsigned char)*q); q++);
+	return q > p && q < le && (*q == '.' || *q == ')');
+}
+
 /* Whether container content so far ends in open inline content -- a
  * paragraph (st 1) or heading (st 2) -- which a lazy line may continue.
  * Fed one line at a time. A code block, table, thematic break, block
@@ -2043,6 +2065,7 @@ lazy_line(struct lazy *z, const char *p, const char *le)
 	const char *q, *base = p, *cend = p;
 	int n, nq = 0;
 
+	z->start = z->fn = NULL;
 	if (z->flen) {		/* inside a code block */
 		q = p + spaces(p, le);
 		n = leadc(q, le, z->fch);
@@ -2055,6 +2078,8 @@ lazy_line(struct lazy *z, const char *p, const char *le)
 		z->st = 0;
 		return;
 	}
+	if (z->st == 1 && !z->nq && !z->col)
+		return;		/* a paragraph outside containers takes any line */
 	if (z->st && lazy_cont(z, p, le))
 		return;
 	for (;;) {		/* look through container openers */
@@ -2066,16 +2091,18 @@ lazy_line(struct lazy *z, const char *p, const char *le)
 			nq++;
 		} else if (p + 1 < le && *p == ':' && isws(p[1]))
 			p++;
-		else if ((n = scan_marker(p, le).width))
+		else if (may_mark(p, le) && (n = scan_marker(p, le).width))
 			p += n;
 		else if (*p == '[' && p + 1 < le && p[1] == '^'
 		    && (q = memchr(p, ']', le - p)) && q > p + 2
-		    && q + 2 < le && q[1] == ':' && isws(q[2]))
+		    && q + 2 < le && q[1] == ':' && isws(q[2])) {
+			if (!z->fn) z->fn = p;
 			p = q + 2;
-		else
+		} else
 			break;
 		cend = p;
 	}
+	z->start = p;
 	if (isblankline(p, le)) {
 		z->st = 0;
 		return;
@@ -2093,7 +2120,10 @@ lazy_line(struct lazy *z, const char *p, const char *le)
 		z->st = 2;
 		z->level = leadc(p, le, '#');
 	} else {
-		z->st = *p == '^' || !opens_block(p, le);
+		/* a word opens a block only as a list marker, and the
+		 * loop above found none */
+		z->st = isalnum((unsigned char)*p) || *p == '^'
+		    || !opens_block(p, le);
 	}
 }
 
@@ -3645,11 +3675,31 @@ prescan(const char *b, const char *e)
 	struct hdef { struct buf raw; const char *line; };
 	struct hdef *hdefs = NULL;
 	int nhdefs = 0, cap_hdefs = 0;
+	struct lazy z;		/* where each line opens a block, if it does */
+	const char *fed = b, *le, *q;
 
+	memset(&z, 0, sizeof z);
 	line = b;
 	while (line < e) {
-		p = line;
-		while (p < e && *p == ' ') p++;
+		/* the lines a definition or heading took, then this one */
+		for (q = fed; q < line; q = le) {
+			le = eol(q, line);
+			lazy_line(&z, q, le);
+		}
+		le = eol(line, e);
+		fed = le;
+		if (z.st == 1 && !z.nq && !z.col && !z.flen
+		    && !isblankline(line, le)) {
+			line = le;	/* lazy_line's commonest case, inline */
+			continue;
+		}
+		lazy_line(&z, line, le);
+		/* a footnote's content is gathered only outside containers */
+		p = z.fn && z.fn == line + spaces(line, le) ? z.fn : z.start;
+		if (!p || isblankline(p, le)) {
+			line = le;
+			continue;
+		}
 		sp = p - line;
 
 		/* footnote definition: [^label]: content (may span multiple indented lines) */
@@ -3769,7 +3819,9 @@ prescan(const char *b, const char *e)
 						}
 						nrefs++;
 					}
-					line = nextline;
+					/* its lines hold no inline content */
+					line = fed = nextline;
+					z.st = 0;
 					continue;
 				}
 			}
@@ -3779,8 +3831,8 @@ prescan(const char *b, const char *e)
 		{
 			struct buf hb;
 			int lvl;
-			const char *hend = line + sp < e && line[sp] == '#'
-			    ? heading_scan(line, e, &lvl, &hb) : NULL;
+			const char *hend = *p == '#'
+			    ? heading_scan(p, e, &lvl, &hb) : NULL;
 			if (hend) {
 				if (hb.len > 0) {
 					GROWA(hdefs, nhdefs, cap_hdefs);

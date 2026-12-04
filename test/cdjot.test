@@ -1399,3 +1399,53 @@ third is an upstream candidate: a backslash left last stays text.
 </tr>
 </table>
 ```
+
+The prescan finds headings and reference definitions by block
+structure, as djot.js's parser does: not inside code blocks or
+paragraphs, but inside containers. Upstream candidates.
+
+````
+```
+# x
+```
+
+[x][]
+.
+<pre><code># x
+</code></pre>
+<p><a>x</a></p>
+````
+
+```
+p
+# x
+
+[x][]
+.
+<p>p
+# x</p>
+<p><a>x</a></p>
+```
+
+```
+> # h
+
+[h][]
+.
+<blockquote>
+<h1 id="h">h</h1>
+</blockquote>
+<p><a href="#h">h</a></p>
+```
+
+```
+- [r]: u
+
+[r][]
+.
+<ul>
+<li>
+</li>
+</ul>
+<p><a href="u">r</a></p>
+```
