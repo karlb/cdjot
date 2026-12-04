@@ -1354,6 +1354,22 @@ doattr(const char *b, const char *e, int n)
 	return -(eol(q, e) - b);
 }
 
+/* Whether the line at p continues the URL of a reference definition
+ * indented by def_sp: it is indented further and is one chunk. */
+static int
+refdef_cont(const char *p, const char *e, int def_sp)
+{
+	const char *le, *q;
+	int sp;
+
+	if (p >= e) return 0;
+	le = eol(p, e);
+	sp = spaces(p, le);
+	if (sp <= def_sp || isblankline(p, le)) return 0;
+	for (q = p + sp; q < le && !isws(*q); q++);
+	return isblankline(q, le);
+}
+
 static int
 dorefdef(const char *b, const char *e, int n)
 {
@@ -1395,12 +1411,8 @@ dorefdef(const char *b, const char *e, int n)
 			line = eol(line, e);
 		}
 	} else {
-		while (line < e) {
-			int sp = spaces(line, e);
-			if (sp == 0 || isblankline(line, eol(line, e)))
-				break;
+		while (refdef_cont(line, e, spaces(b, e)))
 			line = eol(line, e);
-		}
 	}
 	return -(line - b);
 }
@@ -3562,14 +3574,8 @@ prescan(const char *b, const char *e)
 						urlbuf_add(us, ue);
 					}
 					const char *nextline = eol(line, e);
-					while (nextline < e) {
+					while (refdef_cont(nextline, e, sp)) {
 						int ns = spaces(nextline, e);
-						if (ns == 0 || isblankline(nextline, eol(nextline, e)))
-							break;
-						/* a new refdef starts a sibling, not a
-						 * continuation — stop gobbling */
-						if (nextline + ns < e && nextline[ns] == '[')
-							break;
 						const char *le = eol(nextline, e);
 						urlbuf_add(nextline + ns, le);
 						nextline = le;

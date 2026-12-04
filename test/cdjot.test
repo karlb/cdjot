@@ -1004,3 +1004,33 @@ x
 <p>q</p>
 </blockquote>
 ```
+
+A reference definition's URL continues only on lines indented past the
+definition that hold a single chunk; anything else is a new paragraph
+or block. Upstream candidate: no upstream case indents a definition
+or continues it with a multi-chunk line.
+
+```
+ [r]: u
+ x
+.
+<p>x</p>
+```
+
+```
+[r]: u
+  x y
+.
+<p>x y</p>
+```
+
+```
+  [r]: u
+ 1. y
+.
+<ol>
+<li>
+y
+</li>
+</ol>
+```
