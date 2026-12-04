@@ -897,3 +897,29 @@ tables.test has only a caption after one blank line.
 </table>
 <p>^c</p>
 ```
+
+A list marker may be followed by a tab or end the content, here the
+content of the outer item. Upstream candidate: lists.test has neither.
+
+```
+- -
+.
+<ul>
+<li>
+<ul>
+<li>
+</li>
+</ul>
+</li>
+</ul>
+```
+
+```
+1.	x
+.
+<ol>
+<li>
+x
+</li>
+</ol>
+```

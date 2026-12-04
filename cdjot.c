@@ -1696,6 +1696,20 @@ letter_styles(struct marker *m, const char *p, const char *q)
 	return m->styles;
 }
 
+/* what may follow a list marker: whitespace, or the end of input */
+static int
+marker_end(const char *p, const char *e)
+{
+	return p >= e || *p == ' ' || *p == '\t' || *p == '\n' || *p == '\r';
+}
+
+/* past the one space or tab after a marker that belongs to it */
+static const char *
+marker_skip(const char *p, const char *e)
+{
+	return p < e && (*p == ' ' || *p == '\t') ? p + 1 : p;
+}
+
 static struct marker
 scan_marker(const char *p, const char *e)
 {
@@ -1707,12 +1721,10 @@ scan_marker(const char *p, const char *e)
 
 	/* bullet */
 	if (*p == '-' || *p == '*' || *p == '+') {
-		if (p + 1 >= e || (p[1] != ' ' && p[1] != '\t' && p[1] != '\n'))
+		if (!marker_end(p + 1, e))
 			return m;
 		m.styles = LS_BULLET; m.mch = *p; m.delim = *p;
-		p++;
-		if (p < e && *p == ' ') p++;
-		m.width = p - s;
+		m.width = marker_skip(p + 1, e) - s;
 		return m;
 	}
 
@@ -1721,8 +1733,7 @@ scan_marker(const char *p, const char *e)
 		p++;
 		q = p;
 		while (q < e && *q != ')' && *q != '\n') q++;
-		if (q >= e || *q != ')') return m;
-		if (q + 1 >= e || (q[1] != ' ' && q[1] != '\n')) return m;
+		if (q >= e || *q != ')' || !marker_end(q + 1, e)) return m;
 		/* try decimal */
 		if (isdigit((unsigned char)*p)) {
 			num = 0;
@@ -1733,18 +1744,14 @@ scan_marker(const char *p, const char *e)
 			}
 			if (r == q) {
 				m.styles = LS_DECIMAL; m.start = num; m.delim = '(';
-				q += 2; /* past ) and space */
-				if (q[-1] != ' ' && q[-1] != '\n') q--;
-				m.width = q - s;
-		return m;
+				m.width = marker_skip(q + 1, e) - s;
+				return m;
 			}
 		}
 		/* letters */
 		if (!letter_styles(&m, p, q)) return m;
 		m.delim = '(';
-		q++;
-		if (q < e && *q == ' ') q++;
-		m.width = q - s;
+		m.width = marker_skip(q + 1, e) - s;
 		return m;
 	}
 
@@ -1757,10 +1764,9 @@ scan_marker(const char *p, const char *e)
 		}
 		if (p >= e || (*p != '.' && *p != ')')) return m;
 		m.delim = *p++;
-		if (p >= e || (*p != ' ' && *p != '\n')) return m;
-		if (*p == ' ') p++;
+		if (!marker_end(p, e)) return m;
 		m.styles = LS_DECIMAL; m.start = num;
-		m.width = p - s;
+		m.width = marker_skip(p, e) - s;
 		return m;
 	}
 
@@ -1769,11 +1775,10 @@ scan_marker(const char *p, const char *e)
 		q = p;
 		while (q < e && isalpha((unsigned char)*q)) q++;
 		if (q >= e || (*q != '.' && *q != ')')) return m;
-		if (q + 1 >= e || (q[1] != ' ' && q[1] != '\n')) return m;
+		if (!marker_end(q + 1, e)) return m;
 		if (!letter_styles(&m, p, q)) return m;
 		m.delim = *q++;
-		if (q < e && *q == ' ') q++;
-		m.width = q - s;
+		m.width = marker_skip(q, e) - s;
 		return m;
 	}
 	return m;
@@ -1963,6 +1968,7 @@ dolist(const char *b, const char *e, int n)
 		memset(&bf, 0, sizeof bf);
 		p = line + indent;
 		q = eol(line, e);
+		while (p < q && (*p == ' ' || *p == '\t')) p++;
 		buf_add(&bf, p, q - p);
 		line = q;
 		/* With nothing after the marker there is no content
