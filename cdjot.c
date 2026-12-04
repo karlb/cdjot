@@ -3623,7 +3623,7 @@ prescan(const char *b, const char *e)
 		}
 
 		/* heading: defer auto-reference until after all explicit refs */
-		if (sp <= 3) {
+		{
 			p = line + sp;
 			int lvl = leadc(p, e, '#');
 			if (lvl >= 1 && lvl <= 6 && p + lvl < e

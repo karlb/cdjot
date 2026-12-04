@@ -1005,6 +1005,17 @@ x
 </blockquote>
 ```
 
+```
+    # h
+
+[h][]
+.
+<section id="h">
+<h1>h</h1>
+<p><a href="#h">h</a></p>
+</section>
+```
+
 A reference definition's URL continues only on lines indented past the
 definition that hold a single chunk; anything else is a new paragraph
 or block. Upstream candidate: no upstream case indents a definition
