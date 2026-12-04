@@ -1453,12 +1453,11 @@ doheading(const char *b, const char *e, int n)
 		if (hl == level && lp + hl < e && (lp[hl] == ' ' || lp[hl] == '\n')) {
 			/* same level: strip prefix */
 			lp += hl;
-			if (lp < e && *lp == ' ') lp++;
 		} else if (opens_block(line, e)) {
 			break;	/* laziness only takes plain text */
-		} else {
-			lp = line;
 		}
+		/* djot.js strips a line's indentation, verbatim or not */
+		while (lp < e && (*lp == ' ' || *lp == '\t')) lp++;
 		q = trim_end(lp, eol(line, e));
 		if (q > lp) {
 			if (bf.len > 0) buf_addc(&bf, '\n');
@@ -2316,7 +2315,8 @@ dolist(const char *b, const char *e, int n)
 static int
 doparagraph(const char *b, const char *e, int n)
 {
-	const char *p, *end, *start;
+	const char *p, *q, *end, *start;
+	struct buf bf;
 
 	if (!n) return 0;
 	start = b;
@@ -2346,8 +2346,25 @@ doparagraph(const char *b, const char *e, int n)
 		clear_pending();
 		oputc('>');
 	}
-	para_start = b;
-	process(b, p, 0);
+	/* djot.js strips each line's indentation before the inline
+	 * pass, so a verbatim span across lines loses it too */
+	for (q = b; (q = memchr(q, '\n', p - q)) && q + 1 < p
+	    && q[1] != ' ' && q[1] != '\t'; q++);
+	if (q && q + 1 < p) {
+		memset(&bf, 0, sizeof bf);
+		for (q = b; q < p; ) {
+			const char *le = eol(q, p);
+			buf_add(&bf, q, le - q);
+			for (q = le; q < p && (*q == ' ' || *q == '\t'); q++);
+		}
+		buf_end(&bf);
+		para_start = bf.s;
+		process(bf.s, bf.s + bf.len, 0);
+		free(bf.s);
+	} else {
+		para_start = b;
+		process(b, p, 0);
+	}
 	para_start = NULL;
 	if (!tight) oputs("</p>");
 	oputc('\n');

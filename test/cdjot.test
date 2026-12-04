@@ -1034,3 +1034,35 @@ y
 </li>
 </ol>
 ```
+
+A paragraph or heading line loses its indentation before the inline
+pass, so a verbatim span across lines does not keep it. Upstream
+candidate: no upstream case indents a line inside a verbatim span.
+
+```
+a `b
+   c`
+.
+<p>a <code>b
+c</code></p>
+```
+
+```
+# a `b
+#   c`
+.
+<section id="a-b-c">
+<h1>a <code>b
+c</code></h1>
+</section>
+```
+
+```
+# a `b
+   c`
+.
+<section id="a-b-c">
+<h1>a <code>b
+c</code></h1>
+</section>
+```
