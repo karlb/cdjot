@@ -2947,7 +2947,9 @@ dolink(const char *b, const char *e, int n)
 	/* footnote reference [^label]. The label may span lines and is
 	 * whitespace-normalized, like a reference label; the definition
 	 * side normalizes too, so the two meet in the middle. */
-	if (!img && p + 1 < e && p[1] == '^') {
+	if (img && p + 1 < e && p[1] == '^')
+		return 0;	/* a footnote reference after a literal `!` */
+	if (p + 1 < e && p[1] == '^') {
 		const char *fl = p + 2;
 		int ll = q - fl, fi, found = -1, first, num;
 		char *lcpy;

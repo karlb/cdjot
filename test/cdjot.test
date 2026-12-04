@@ -1285,3 +1285,22 @@ x
 .
 <p>x</p>
 ```
+
+`[^` opens a footnote reference even after `!`, which stays literal.
+Upstream candidate: footnotes.test has no `!` before a reference.
+
+```
+![^n](i)
+
+[^n]: x
+.
+<p>!<a id="fnref1" href="#fn1" role="doc-noteref"><sup>1</sup></a>(i)</p>
+<section role="doc-endnotes">
+<hr>
+<ol>
+<li id="fn1">
+<p>x<a href="#fnref1" role="doc-backlink">↩︎</a></p>
+</li>
+</ol>
+</section>
+```
