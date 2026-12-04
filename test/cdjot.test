@@ -800,3 +800,57 @@ attributes.test has neither.
 .
 <p><span k="a b c\d&quot;">x</span></p>
 ```
+
+A lone `i.` is roman, like `i.` followed by `ii.`. Upstream candidate:
+lists.test has only multi-item lists.
+
+```
+i. x
+.
+<ol type="i">
+<li>
+x
+</li>
+</ol>
+```
+
+An escaped character stays in the word an inline attribute wraps; a
+substituted glyph ends it, as an element does. Upstream candidate: no
+upstream case has either before `{attrs}`.
+
+```
+a\*b{.c}
+.
+<p>a<span class="c">*b</span></p>
+```
+
+```
+a...b{.c}
+.
+<p>a…<span class="c">b</span></p>
+```
+
+A multi-line attribute block stays literal only at the start of a
+paragraph, not at the start of a nested container. Upstream candidate:
+attributes.test has the paragraph case only.
+
+```
+"{% x
+y %}"
+.
+<p>“”</p>
+```
+
+A block attribute's continuation line must be indented; otherwise the
+lines are a paragraph. Upstream candidate: attributes.test has only the
+comment form of this.
+
+```
+{.a
+.b}
+para
+.
+<p>{.a
+.b}
+para</p>
+```
