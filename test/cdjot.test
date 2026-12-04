@@ -1206,3 +1206,25 @@ b</h1>
 <h1><b> <span class="math inline">\(m\)</span></h1>
 </section>
 ```
+
+An image's alt text is the text of its description, gathered as for a
+heading's identifier. Upstream candidate: links_and_images.test has
+alt text with emphasis only.
+
+```
+![a "q" x:smile:y](i)
+.
+<p><img alt="a q xy" src="i"></p>
+```
+
+```
+![$`m` `<b>`{=html}](i)
+.
+<p><img alt="m &lt;b&gt;" src="i"></p>
+```
+
+```
+![a {.c} [s]{.k} {+i+}](i)
+.
+<p><img alt="a  s i" src="i"></p>
+```

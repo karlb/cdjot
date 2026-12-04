@@ -2891,55 +2891,6 @@ dosurround(const char *b, const char *e, int n)
 }
 
 static void
-altprint(const char *b, const char *e)
-{
-	for (; b < e; b++) {
-		if (*b == '_' || *b == '*') continue;
-		if (*b == '\\' && b + 1 < e && isasciipunct(b[1])) { b++; aprint(b, b+1); continue; }
-		if (*b == '`') {
-			int cnt = leadc(b, e, '`');
-			const char *q = skip_code_span(b, e);
-			if (q) {
-				aprint(b + cnt, q - cnt);
-				b = q - 1;
-				continue;
-			}
-		}
-		if (*b == '[') {
-			const char *q = b + 1;
-			int d = 1;
-			while (q < e && d > 0) {
-				if (*q == '[') d++;
-				if (*q == ']') d--;
-				q++;
-			}
-			if (q < e && *q == '(') {
-				altprint(b + 1, q - 1);
-				d = 1; q++;
-				while (q < e && d > 0) {
-					if (*q == '(') d++;
-					if (*q == ')') d--;
-					q++;
-				}
-				b = q - 1;
-				continue;
-			}
-			if (q < e && *q == '[') {
-				/* reference link: [text][ref] or [text][] */
-				const char *r = q + 1;
-				while (r < e && *r != ']') r++;
-				if (r < e && *r == ']') {
-					altprint(b + 1, q - 1);
-					b = r;
-					continue;
-				}
-			}
-		}
-		aprint(b, b + 1);
-	}
-}
-
-static void
 emit_url(const char *b, const char *e)
 {
 	for (; b < e; b++) {
@@ -2962,15 +2913,28 @@ emit_url(const char *b, const char *e)
 	}
 }
 
-/* An image's opening, up to its alt attribute's value. In text mode
- * the description's text goes out first, as the tag will be dropped. */
+/* An image's opening, up to its alt attribute's value: the text of its
+ * description. In text mode that text goes out instead, as the tag will
+ * be dropped. */
 static void
 img_alt(const char *t, const char *te)
 {
-	if (textmode)
+	struct buf alt;
+
+	if (textmode) {
 		process(t, te, 0);
+		oputs("<img alt=\"");
+		return;
+	}
 	oputs("<img alt=\"");
-	altprint(t, te);
+	if (text_is_source(t, te)) {
+		aprint(t, te);
+		return;
+	}
+	memset(&alt, 0, sizeof alt);
+	inline_text(t, te, &alt);
+	aprint(alt.s, alt.s + alt.len);
+	free(alt.s);
 }
 
 static int
