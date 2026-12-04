@@ -998,9 +998,22 @@ emit_cell(const char *b, const char *ce, int is_header, int align)
 	const char *astyle[] = { "", " style=\"text-align: left;\"",
 	    " style=\"text-align: right;\"", " style=\"text-align: center;\"" };
 	oprintf("<%s%s>", tag, astyle[align & 3]);
-	/* trim spaces */
-	while (b < ce && *b == ' ') b++;
-	while (ce > b && ce[-1] == ' ') ce--;
+	/* Trim whitespace, but not a space a backslash escapes, which
+	 * is a non-breaking space. A backslash left last has no line
+	 * end to break, and stays text. */
+	while (b < ce && (*b == ' ' || *b == '\t')) b++;
+	while (ce > b && (ce[-1] == ' ' || ce[-1] == '\t')) ce--;
+	{
+		const char *q = ce;
+		while (q > b && q[-1] == '\\') q--;
+		if ((ce - q) % 2 && *ce == ' ') {
+			ce++;
+		} else if ((ce - q) % 2) {
+			process(b, ce - 1, 0);
+			oputc('\\');
+			b = ce;
+		}
+	}
 	process(b, ce, 0);
 	oprintf("</%s>\n", tag);
 }

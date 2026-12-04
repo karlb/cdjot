@@ -1363,3 +1363,39 @@ a \
 <p>a<br>
 </p>
 ```
+
+A cell is trimmed of tabs as of spaces, but not of a space a backslash
+escapes. The first two cases are upstream's tables.test as of djot.js
+f39060e, newer than the copy here: drop them at the next sync. The
+third is an upstream candidate: a backslash left last stays text.
+
+```
+| a	| b 	|
+.
+<table>
+<tr>
+<td>a</td>
+<td>b</td>
+</tr>
+</table>
+```
+
+```
+| a \ 	|
+.
+<table>
+<tr>
+<td>a &nbsp;</td>
+</tr>
+</table>
+```
+
+```
+| a \	|
+.
+<table>
+<tr>
+<td>a \</td>
+</tr>
+</table>
+```
