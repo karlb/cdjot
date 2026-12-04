@@ -1245,3 +1245,19 @@ links_and_images.test has no undefined image reference.
 .
 <p><img alt=""></p>
 ```
+
+Attributes after a reference link or image keep to it when the
+reference has no definition. Upstream candidate: attributes.test has
+no undefined reference.
+
+```
+[a][]{.d}
+.
+<p><a class="d">a</a></p>
+```
+
+```
+![a][b]{#i}
+.
+<p><img id="i"></p>
+```

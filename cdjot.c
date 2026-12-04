@@ -3107,17 +3107,27 @@ dolink(const char *b, const char *e, int n)
 		 * without src -- or alt, which djot.js leaves out for a
 		 * label it looked up in vain. In text mode an image's
 		 * text counts either way. */
-		if (img && blank) {
-			img_alt(text, textend);
-			oputs("\">");
-		} else if (img) {
-			if (textmode)
+		{
+			char *sa;
+			const char *aend = scan_inline_attrs(q + 1, e, &sa);
+			if (aend > q + 1) q = aend - 1;
+			if (img && blank) {
+				img_alt(text, textend);
+				oputc('"');
+			} else if (img) {
+				if (textmode)
+					process(text, textend, 0);
+				oputs("<img");
+			} else {
+				oputs("<a");
+			}
+			attr_emit(sa);
+			oputc('>');
+			if (!img) {
 				process(text, textend, 0);
-			oputs("<img>");
-		} else {
-			oputs("<a>");
-			process(text, textend, 0);
-			oputs("</a>");
+				oputs("</a>");
+			}
+			free(sa);
 		}
 		return q + 1 - b;
 	}
