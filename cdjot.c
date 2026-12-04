@@ -1417,6 +1417,20 @@ dorefdef(const char *b, const char *e, int n)
 	return -(line - b);
 }
 
+/* what may follow a block marker: whitespace, or the end of input */
+static int
+marker_end(const char *p, const char *e)
+{
+	return p >= e || *p == ' ' || *p == '\t' || *p == '\n' || *p == '\r';
+}
+
+/* past the one space or tab after a marker that belongs to it */
+static const char *
+marker_skip(const char *p, const char *e)
+{
+	return p < e && (*p == ' ' || *p == '\t') ? p + 1 : p;
+}
+
 static int
 doheading(const char *b, const char *e, int n)
 {
@@ -1431,8 +1445,7 @@ doheading(const char *b, const char *e, int n)
 	level = leadc(p, e, '#');
 	if (level < 1 || level > 6) return 0;
 	p += level;
-	if (p < e && *p != ' ' && *p != '\n') return 0;
-	if (p < e && *p == ' ') p++;
+	if (!marker_end(p, e)) return 0;
 	content = p;
 	cend = trim_end(content, eol(p, e));
 
@@ -1448,9 +1461,9 @@ doheading(const char *b, const char *e, int n)
 		lp += lsp;
 		hl = leadc(lp, e, '#');
 		if (hl >= 1 && hl <= 6 && hl != level && lp + hl < e
-		    && (lp[hl] == ' ' || lp[hl] == '\n'))
+		    && marker_end(lp + hl, e))
 			break; /* different heading level */
-		if (hl == level && lp + hl < e && (lp[hl] == ' ' || lp[hl] == '\n')) {
+		if (hl == level && lp + hl < e && marker_end(lp + hl, e)) {
 			/* same level: strip prefix */
 			lp += hl;
 		} else if (opens_block(line, e)) {
@@ -1517,9 +1530,7 @@ doblockquote(const char *b, const char *e, int n)
 	p = b;
 	sp = spaces(p, e);
 	p += sp;
-	if (p >= e || *p != '>') return 0;
-	p++;
-	if (p < e && *p != ' ' && *p != '\n') return 0;
+	if (p >= e || *p != '>' || !marker_end(p + 1, e)) return 0;
 
 	memset(&bf, 0, sizeof bf);
 	line = b;
@@ -1531,10 +1542,8 @@ doblockquote(const char *b, const char *e, int n)
 			p = line;
 			sp = spaces(p, e);
 			p += sp;
-			if (p < e && *p == '>'
-			    && (p + 1 >= e || p[1] == ' ' || p[1] == '\n')) {
-				p++;
-				if (p < e && *p == ' ') p++;
+			if (p < e && *p == '>' && marker_end(p + 1, e)) {
+				p = marker_skip(p + 1, e);
 				q = eol(line, e);
 				buf_add(&bf, p, q - p);
 				lazy_line(&lz, p, q);
@@ -1716,20 +1725,6 @@ letter_styles(struct marker *m, const char *p, const char *q)
 		m->start = r;
 	}
 	return m->styles;
-}
-
-/* what may follow a list marker: whitespace, or the end of input */
-static int
-marker_end(const char *p, const char *e)
-{
-	return p >= e || *p == ' ' || *p == '\t' || *p == '\n' || *p == '\r';
-}
-
-/* past the one space or tab after a marker that belongs to it */
-static const char *
-marker_skip(const char *p, const char *e)
-{
-	return p < e && (*p == ' ' || *p == '\t') ? p + 1 : p;
 }
 
 static struct marker
@@ -3632,9 +3627,10 @@ prescan(const char *b, const char *e)
 			p = line + sp;
 			int lvl = leadc(p, e, '#');
 			if (lvl >= 1 && lvl <= 6 && p + lvl < e
-			    && (p[lvl] == ' ' || p[lvl] == '\n')) {
+			    && marker_end(p + lvl, e)) {
 				const char *content = p + lvl;
-				if (*content == ' ') content++;
+				while (content < e && (*content == ' ' || *content == '\t'))
+					content++;
 				const char *cend = trim_end(content, eol(line, e));
 				if (cend > content) {
 					GROWA(hdefs, nhdefs, cap_hdefs);

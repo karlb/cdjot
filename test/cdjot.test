@@ -1066,3 +1066,32 @@ c</code></h1>
 c</code></h1>
 </section>
 ```
+
+A tab after `#` or `>` separates the marker as a space does.
+Upstream candidate: no upstream case puts a tab there.
+
+```
+#	b
+.
+<section id="b">
+<h1>b</h1>
+</section>
+```
+
+```
+# a
+#	b
+.
+<section id="a-b">
+<h1>a
+b</h1>
+</section>
+```
+
+```
+>	q
+.
+<blockquote>
+<p>q</p>
+</blockquote>
+```
