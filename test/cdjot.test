@@ -1106,3 +1106,36 @@ b</h1>
 <p>q</p>
 </blockquote>
 ```
+
+A heading's identifier keeps everything but whitespace and a fixed set
+of ASCII punctuation, so `:`, `;` and non-ASCII letters stay, and a `"`
+is escaped. Upstream candidate: headings.test only slugs ASCII words.
+
+```
+# a: b
+
+[a: b][]
+.
+<section id="a:-b">
+<h1>a: b</h1>
+<p><a href="#a:-b">a: b</a></p>
+</section>
+```
+
+```
+# é ü
+.
+<section id="é-ü">
+<h1>é ü</h1>
+</section>
+```
+
+```
+- # a;b"
+.
+<ul>
+<li>
+<h1 id="a;b&quot;">a;b“</h1>
+</li>
+</ul>
+```

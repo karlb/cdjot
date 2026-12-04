@@ -429,30 +429,28 @@ findref(const char *label, int len, int lo, int hi,
 }
 
 
+/* A heading's identifier as djot.js builds one: runs of whitespace and
+ * of the punctuation below become one `-`, trimmed from both ends;
+ * everything else, non-ASCII included, stays. */
 static int
 make_slug(const char *b, int len, char *out, int outsz)
 {
-	const char *s = b, *se = b + len;
-	int hi = 0;
-	while (s < se && isws(*s)) s++;
-	while (se > s && isws(se[-1])) se--;
-	for (; s < se && hi < outsz - 1; s++) {
+	const char *s, *se = b + len;
+	int hi = 0, gap = 0;
+
+	for (s = b; s < se && hi < outsz - 1; s++) {
 		if (*s == '[' && s + 1 < se && s[1] == '^') {
 			while (s < se && *s != ']') s++;
 			continue;
 		}
-		if (*s == ' ' || *s == '\t' || *s == '\n') {
-			if (hi == 0 || out[hi-1] != '-')
-				out[hi++] = '-';
-		} else if (isalnum((unsigned char)*s) || *s == '-' || *s == '_')
-			out[hi++] = *s;
-	}
-	while (hi > 0 && out[hi-1] == '-') hi--;
-	{
-		int ss = 0;
-		while (ss < hi && out[ss] == '-') ss++;
-		memmove(out, out + ss, hi - ss);
-		hi -= ss;
+		if (isws(*s) || (*s && strchr("][~!@#$%^&*(){}`,.<>\\|=+/?", *s))) {
+			gap = hi > 0;
+			continue;
+		}
+		if (gap && hi < outsz - 2)
+			out[hi++] = '-';
+		gap = 0;
+		out[hi++] = *s;
 	}
 	out[hi] = '\0';
 	return hi;
@@ -1496,7 +1494,9 @@ doheading(const char *b, const char *e, int n)
 
 		if (!in_container) {
 			close_sections(level);
-			oprintf("<section id=\"%s\">\n", hid);
+			oputs("<section id=\"");
+			aprint(hid, hid + strlen(hid));
+			oputs("\">\n");
 			if (nsections < 6) sections[nsections++] = level;
 		}
 		oprintf("<h%d", level);
@@ -1506,8 +1506,11 @@ doheading(const char *b, const char *e, int n)
 			    ATTR_SET);
 			attr_emit(pending_attrs);
 		} else {
-			if (in_container)
-				oprintf(" id=\"%s\"", hid);
+			if (in_container) {
+				oputs(" id=\"");
+				aprint(hid, hid + strlen(hid));
+				oputc('"');
+			}
 			attr_emit_except(pending_attrs, "id");
 		}
 		oputc('>');
