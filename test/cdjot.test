@@ -923,3 +923,62 @@ x
 </li>
 </ol>
 ```
+
+A line that a container does not reach is lazy paragraph text only if it
+opens no block and a paragraph or heading is open to take it. Upstream
+candidate: upstream has laziness only before plain text.
+
+```
+- a
+{.c}
+b
+.
+<ul>
+<li>
+a
+</li>
+</ul>
+<p class="c">b</p>
+```
+
+```
+> a
+- b
+.
+<blockquote>
+<p>a</p>
+</blockquote>
+<ul>
+<li>
+b
+</li>
+</ul>
+```
+
+```
+- | t |
+z
+.
+<ul>
+<li>
+<table>
+<tr>
+<td>t</td>
+</tr>
+</table>
+</li>
+</ul>
+<p>z</p>
+```
+
+```
+# h
+> q
+.
+<section id="h">
+<h1>h</h1>
+<blockquote>
+<p>q</p>
+</blockquote>
+</section>
+```

@@ -37,6 +37,9 @@ static int doblockquote(const char *b, const char *e, int n);
 static int docodefence(const char *b, const char *e, int n);
 static int dothematicbreak(const char *b, const char *e, int n);
 static int dolist(const char *b, const char *e, int n);
+static int opens_block(const char *p, const char *e);
+struct lazy { int st, level, nq, col; char fch; int flen; long done; };
+static void lazy_line(struct lazy *z, const char *p, const char *le);
 static int doparagraph(const char *b, const char *e, int n);
 static int doinlineattr(const char *b, const char *e);
 static int dolinebreak(const char *b, const char *e, int n);
@@ -703,9 +706,10 @@ attr_emit(const char *a)
  * machine, which fails at the first character that cannot continue the
  * block -- so trying every '{' costs no rescan to some distant '}'. A
  * comment runs to '%' or ends the block at '}'; a quoted value runs to
- * '"', newlines and all. */
+ * '"', newlines and all. *fail says whether a character ruled the
+ * block out, as opposed to e coming before its '}'. */
 static const char *
-attrs_end(const char *p, const char *e)
+attrs_run(const char *p, const char *e, int *fail)
 {
 	enum { SCAN, ID, CLASS, KEY, VALUE, BARE, QUOTED, COMMENT } st = SCAN;
 
@@ -721,23 +725,23 @@ attrs_end(const char *p, const char *e)
 			else if (c == '.') st = CLASS;
 			else if (c == '%') st = COMMENT;
 			else if (IS_NAME_CHAR(c)) st = KEY;
-			else return NULL;
+			else { *fail = 1; return NULL; }
 			break;
 		case ID:
 		case CLASS:
 		case BARE:
 			if (c == '}') return p + 1;
 			if (space) st = SCAN;
-			else if (!IS_NAME_CHAR(c)) return NULL;
+			else if (!IS_NAME_CHAR(c)) { *fail = 1; return NULL; }
 			break;
 		case KEY:
 			if (c == '=') st = VALUE;
-			else if (!IS_NAME_CHAR(c)) return NULL;
+			else if (!IS_NAME_CHAR(c)) { *fail = 1; return NULL; }
 			break;
 		case VALUE:
 			if (c == '"') st = QUOTED;
 			else if (IS_NAME_CHAR(c)) st = BARE;
-			else return NULL;
+			else { *fail = 1; return NULL; }
 			break;
 		case QUOTED:
 			if (c == '\\' && p + 1 < e) p++;
@@ -749,7 +753,16 @@ attrs_end(const char *p, const char *e)
 			break;
 		}
 	}
+	*fail = 0;
 	return NULL;
+}
+
+static const char *
+attrs_end(const char *p, const char *e)
+{
+	int fail;
+
+	return attrs_run(p, e, &fail);
 }
 
 /* Scan for trailing inline attrs {…} starting at p. Returns pointer
@@ -1431,6 +1444,8 @@ doheading(const char *b, const char *e, int n)
 			/* same level: strip prefix */
 			lp += hl;
 			if (lp < e && *lp == ' ') lp++;
+		} else if (opens_block(line, e)) {
+			break;	/* laziness only takes plain text */
 		} else {
 			lp = line;
 		}
@@ -1501,7 +1516,9 @@ doblockquote(const char *b, const char *e, int n)
 	memset(&bf, 0, sizeof bf);
 	line = b;
 	{
-		int in_para = 0;
+		struct lazy lz;
+
+		memset(&lz, 0, sizeof lz);
 		while (line < e) {
 			p = line;
 			sp = spaces(p, e);
@@ -1511,12 +1528,11 @@ doblockquote(const char *b, const char *e, int n)
 				p++;
 				if (p < e && *p == ' ') p++;
 				q = eol(line, e);
-				int blank = isblankline(p, q);
 				buf_add(&bf, p, q - p);
-				in_para = !blank;
+				lazy_line(&lz, p, q);
 			} else if (isblankline(line, eol(line, e))) {
 				break;
-			} else if (in_para) {
+			} else if (lz.st && !opens_block(line, e)) {
 				/* lazy continuation */
 				q = eol(line, e);
 				buf_add(&bf, line, q - line);
@@ -1784,6 +1800,74 @@ scan_marker(const char *p, const char *e)
 	return m;
 }
 
+/* Whether the line at p opens a block, as djot.js decides it: a line
+ * that does is never lazy paragraph text in a container it is not
+ * indented into, even though at top level a paragraph would take it. */
+static int
+opens_block(const char *p, const char *e)
+{
+	const char *le = eol(p, e), *q;
+	int n, fail;
+
+	p += spaces(p, le);
+	while (p < le && *p == '\t') p++;
+	if (p >= le || *p == '\n') return 0;
+	switch (*p) {
+	case '>':
+		return p + 1 < e && isws(p[1]);
+	case '#':
+		q = p + leadc(p, le, '#');
+		return q < e && isws(*q);
+	case '^':
+		return p + 1 < e && (p[1] == ' ' || p[1] == '\t');
+	case '[':	/* footnote or reference definition */
+		q = memchr(p, ']', le - p);
+		if (!q || q + 1 >= le || q[1] != ':')
+			return 0;
+		if (p[1] == '^') return q > p + 2 && q + 2 < e && isws(q[2]);
+		for (q += 2; q < le && (*q == ' ' || *q == '\t'); q++);
+		while (q < le && !isws(*q)) q++;
+		return isblankline(q, le);
+	case '|':
+		return is_row(p, le);
+	case '{':
+		q = attrs_run(p, le, &fail);
+		if (!q) return !fail;
+		return isblankline(q, le);
+	case ':':
+		if ((n = leadc(p, le, ':')) >= 3) {
+			for (q = p + n; q < le && (*q == ' ' || *q == '\t'); q++);
+			while (q < le && (isalnum((unsigned char)*q) || *q == '_'
+			    || *q == '-'))
+				q++;
+			return isblankline(q, le);
+		}
+		return p + 1 < e && isws(p[1]);	/* a definition */
+	case '`':
+	case '~':
+		if ((n = leadc(p, le, *p)) >= 3) {
+			for (q = p + n; q < le && (*q == ' ' || *q == '\t'); q++);
+			while (q < le && !isws(*q) && *q != '`') q++;
+			return isblankline(q, le);
+		}
+		break;
+	case '-':
+	case '*':
+		for (n = 0, q = p; q < le && *q != '\n'; q++)
+			if (*q == '-' || *q == '*') n++;
+			else if (*q != ' ' && *q != '\t') break;
+		if (n >= 3 && (q >= le || *q == '\n')) return 1;
+		break;
+	default:	/* most lines: text, unless an enumerator */
+		if (!isalnum((unsigned char)*p))
+			return (*p == '+' || *p == '(') && scan_marker(p, e).width;
+		for (q = p; q < le && isalnum((unsigned char)*q); q++);
+		if (q >= le || (*q != '.' && *q != ')'))
+			return 0;
+	}
+	return scan_marker(p, e).width != 0;
+}
+
 /* Whether item content has a blank line between two blocks, which
  * makes the list loose. Blank lines before the first block (after an
  * empty marker line) do not count, nor do ones on either side of a
@@ -1809,32 +1893,111 @@ item_has_inner_blank(const char *buf, int len)
 	return 0;
 }
 
-/* Whether item content [s, s+len) ends in an open paragraph, which a
- * lazy line may continue. Not if it is empty or ends in a blank line,
- * nor if its last line starts a block -- it is the first line, or one
- * after a blank -- that is bare markers: an empty (sub-)item. */
+/* Whether a line continues the open paragraph or heading: it reaches
+ * the paragraph's quote depth and indentation, or it opens no block. A
+ * heading also ends at a block opener other than its own `#`s. */
 static int
-open_para(const char *s, int len)
+lazy_cont(const struct lazy *z, const char *p, const char *le)
 {
-	const char *end, *e, *p;
-	int w;
+	const char *q;
+	int k, n;
 
-	if (!len)		/* s may be NULL then */
-		return 0;
-	end = e = s + len;
-	if (e[-1] == '\n') e--;	/* the last line's newline */
-	if (e == s || e[-1] == '\n')
-		return 0;
-	p = e;
-	while (p > s && p[-1] != '\n') p--;
-	if (p - 1 > s && p[-2] != '\n')
-		return 1;	/* continues a paragraph */
-	for (;;) {
-		p += spaces(p, e);
-		if (!(w = scan_marker(p, end).width)) break;
-		p += w;
+	for (k = 0; k < z->nq; k++) {
+		for (q = p; q < le && (*q == ' ' || *q == '\t'); q++);
+		if (q >= le || *q != '>' || (q + 1 < le && !isws(q[1])))
+			break;
+		p = q + 1;
+		if (p < le && *p == ' ') p++;
 	}
-	return !isblankline(p, e);
+	if (z->st == 2) {
+		q = p + spaces(p, le);
+		n = leadc(q, le, '#');
+		if (n == z->level && (q + n >= le || isws(q[n])))
+			return 1;
+	} else if (k == z->nq && spaces(p, le) >= z->col) {
+		return 1;
+	}
+	return !opens_block(p, le);
+}
+
+/* Whether container content so far ends in open inline content -- a
+ * paragraph (st 1) or heading (st 2) -- which a lazy line may continue.
+ * Fed one line at a time. A code block, table, thematic break, block
+ * attribute or reference definition is not inline, nor is an empty
+ * item. nq and col say where the open one sits: inside how many block
+ * quotes, at what indent past the last. */
+static void
+lazy_line(struct lazy *z, const char *p, const char *le)
+{
+	const char *q, *base = p, *cend = p;
+	int n, nq = 0;
+
+	if (z->flen) {		/* inside a code block */
+		q = p + spaces(p, le);
+		n = leadc(q, le, z->fch);
+		if (n >= z->flen && isblankline(q + n, le))
+			z->flen = 0;
+		z->st = 0;
+		return;
+	}
+	if (isblankline(p, le)) {
+		z->st = 0;
+		return;
+	}
+	if (z->st && lazy_cont(z, p, le))
+		return;
+	for (;;) {		/* look through container openers */
+		while (p < le && (*p == ' ' || *p == '\t')) p++;
+		if (p + 1 < le && *p == '>' && isws(p[1])) {
+			p++;
+			if (*p == ' ') p++;
+			base = p;
+			nq++;
+		} else if (p + 1 < le && *p == ':' && isws(p[1]))
+			p++;
+		else if ((n = scan_marker(p, le).width))
+			p += n;
+		else if (*p == '[' && p + 1 < le && p[1] == '^'
+		    && (q = memchr(p, ']', le - p)) && q > p + 2
+		    && q + 2 < le && q[1] == ':' && isws(q[2]))
+			p = q + 2;
+		else
+			break;
+		cend = p;
+	}
+	if (isblankline(p, le)) {
+		z->st = 0;
+		return;
+	}
+	if ((*p == '`' || *p == '~') && (n = leadc(p, le, *p)) >= 3
+	    && opens_block(p, le)) {
+		z->fch = *p;
+		z->flen = n;
+		z->st = 0;
+		return;
+	}
+	z->nq = nq;
+	z->col = cend > base ? cend - base : 0;
+	if (*p == '#' && opens_block(p, le)) {
+		z->st = 2;
+		z->level = leadc(p, le, '#');
+	} else {
+		z->st = *p == '^' || !opens_block(p, le);
+	}
+}
+
+/* lazy_line over whatever of [s, s+len) is new since the last call */
+static int
+open_para(struct lazy *z, const char *s, long len)
+{
+	const char *p = s + z->done, *e = s + len, *le;
+
+	for (; p < e; p = le) {
+		le = eol(p, e);
+		lazy_line(z, p, le);
+	}
+	z->done = len;
+	return z->st;
 }
 
 static int
@@ -1846,6 +2009,7 @@ dolist(const char *b, const char *e, int n)
 	struct buf bf;
 	int sp, indent, loose, had_blank, open_at = 0;
 	struct marker lm;	/* the marker this list is built from */
+	struct lazy lz;		/* whether an item can take a lazy line */
 	int styles;		/* lm's styles every item so far shares */
 	const char *mk;		/* where lm is */
 
@@ -1917,7 +2081,8 @@ dolist(const char *b, const char *e, int n)
 			if (lsp <= sp) {
 				if (!it.width) {
 					/* lazy text, or the end */
-					if (prev_blank) break;
+					if (prev_blank || opens_block(scan, e))
+						break;
 				} else {
 					if (it.delim != lm.delim
 					    || !(it.styles & pstyles))
@@ -1966,6 +2131,7 @@ dolist(const char *b, const char *e, int n)
 		indent = item_sp + item_mw; /* content column */
 
 		memset(&bf, 0, sizeof bf);
+		memset(&lz, 0, sizeof lz);
 		p = line + indent;
 		q = eol(line, e);
 		while (p < q && (*p == ' ' || *p == '\t')) p++;
@@ -2001,10 +2167,11 @@ dolist(const char *b, const char *e, int n)
 			 * item, blank line or not: the outer loop takes a
 			 * sibling as the next item, anything else ends the
 			 * list. Other lines continue the item lazily, but
-			 * laziness only continues an open paragraph. */
-			if (scan_marker(line + sp, e).width)
+			 * laziness only continues an open paragraph, and a
+			 * line that opens a block ends the item instead. */
+			if (opens_block(line, e))
 				break;
-			if (!open_para(bf.s, bf.len))
+			if (!open_para(&lz, bf.s, bf.len))
 				break;
 			q = eol(line, e);
 			{
